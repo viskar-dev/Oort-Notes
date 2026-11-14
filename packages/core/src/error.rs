@@ -1,5 +1,7 @@
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
+    #[error("invalid URL: {0}")]
+    Url(#[from] url::ParseError),
     #[error("not found: {0}")]
     NotFound(String),
 

@@ -19,7 +19,7 @@ license = "MIT"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-uuid = { version = "1", features = ["v7"] }
+uuid = { version = "1", features = ["v4", "v7"] }
 sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio","migrate"] }
 thiserror = "2"
 anyhow = "1"
@@ -37,6 +37,13 @@ base64 = "0.22"
 rand = "0.8"
 sha2 = "0.10"
 url = "2"
+scraper = "0.24"
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
+jsonwebtoken = { version = "9.3.1", default-features = false }
+aes-gcm = "0.10.3"
+subtle = "2"
+fs2 = "0.4"
 # .env file loading (development convenience: one root .env feeds the
 # server, the desktop app and — via Vite's envDir — the frontend)
 dotenvy = "0.15"

@@ -29,6 +29,10 @@ dotenvy.workspace = true
 rmcp.workspace = true
 axum.workspace = true
 rand.workspace = true
+base64.workspace = true
+keyring.workspace = true
+fs2.workspace = true
+uuid.workspace = true
 # native window caption panel (minimize/restore/close overlay)
 tauri-plugin-decoration = "3"
 # auto-update (updater: desktop targets only, see setup in lib.rs)
