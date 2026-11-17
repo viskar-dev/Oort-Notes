@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub type Id = String;
 
-/// A predefined page size for chapters with canvas_type = 'page'.
+/// A predefined sheet size for finite topics.
 /// Built-in presets are seeded by the migration and protected by triggers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PagePreset {
@@ -37,9 +37,7 @@ pub struct Notebook {
     pub topics_count: i64,
 }
 
-/// One canvas unit inside a notebook. The canvas type and size live here and
-/// are shared by every topic in the chapter; they are locked by a trigger
-/// once the chapter has topics.
+/// A topic group in a notebook. Chapter layout fields are retained for legacy API and archive compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Chapter {
     pub id: Id,
@@ -66,6 +64,9 @@ pub struct Topic {
     pub id: Id,
     pub chapter_id: Id,
     pub name: String,
+    pub canvas_type: String,
+    pub page_width: Option<i64>,
+    pub page_height: Option<i64>,
     pub position: i32,
     pub is_pinned: bool,
     pub last_opened_at: Option<i64>,
@@ -73,10 +74,8 @@ pub struct Topic {
     pub updated_at: i64,
 }
 
-/// One page of a multi-page topic. Only 'page' chapters use these: every
-/// tldraw page maps to a topic_pages row (page id = 'page:' + topic_page id),
-/// so a topic can hold any number of sheets. 'infinite' chapters keep one
-/// tldraw page per topic and never touch this table.
+/// One sheet of a finite topic. Sheets stack vertically inside the topic's
+/// single native tldraw page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopicPage {
     pub id: Id,
