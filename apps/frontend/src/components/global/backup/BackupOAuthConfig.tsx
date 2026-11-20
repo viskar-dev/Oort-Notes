@@ -35,7 +35,7 @@ export function BackupOAuthConfig({
         {desktop ? (
           <>
             OAuth client of type <strong className="text-ink">Desktop app</strong> (Google Cloud
-            Console → OAuth 2.0), sign-in with PKCE in your system browser — no client secret.
+            Console → OAuth 2.0). Sign-in uses PKCE. If Google requires a client secret, enter the matching secret from that same OAuth client below.
           </>
         ) : (
           <>
@@ -55,16 +55,14 @@ export function BackupOAuthConfig({
           aria-label="Client ID"
           className={`${INPUT_CLS} min-w-0 flex-1`}
         />
-        {!desktop && (
           <input
             key={`secret-${config?.has_secret ? 'saved' : 'empty'}`}
             ref={clientSecretRef}
-            placeholder={config?.has_secret ? '•••••••• (saved)' : 'Client secret'}
+            placeholder={config?.has_secret ? '•••••••• (saved)' : 'Client secret (if required)'}
             type="password"
             aria-label="Client secret"
             className={`${INPUT_CLS} min-w-0 flex-1`}
           />
-        )}
         <button onClick={save} className={`${GHOST_BTN_CLS} h-9 shrink-0`}>
           Save
         </button>

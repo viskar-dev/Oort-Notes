@@ -33,7 +33,10 @@ impl Pkce {
 
     fn from_verifier(verifier: String) -> Self {
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        Self { verifier, challenge }
+        Self {
+            verifier,
+            challenge,
+        }
     }
 }
 
@@ -106,19 +109,48 @@ async fn token_request(
         .post(&config.endpoints.token)
         .form(form)
         .send()
-        .await?;
+        .await
+        .map_err(|error| CoreError::Google(if error.is_timeout() {
+            "Google's token request timed out. Check your connection and try Connect again.".into()
+        } else {
+            "Could not reach Google's token endpoint. Check your internet connection, proxy, and system clock.".into()
+        }))?;
     let status = response.status();
-    let body = response.text().await?;
+    let body = response.text().await.map_err(|_| {
+        CoreError::Google("Could not read Google's token response. Try Connect again.".into())
+    })?;
     if !status.is_success() {
-        return Err(CoreError::Google(format!(
-            "token endpoint returned {status}: {body}"
-        )));
+        return Err(token_error(status, &body));
     }
-    serde_json::from_str(&body).map_err(CoreError::from)
+    serde_json::from_str(&body).map_err(|_| {
+        CoreError::Google("Google returned an invalid token response. Try Connect again.".into())
+    })
 }
 
-/// Exchanges the `code` from the redirect callback for tokens. On a desktop
-/// client `client_secret` is `None`; the PKCE verifier proves the request.
+fn token_error(status: reqwest::StatusCode, body: &str) -> CoreError {
+    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let code = value.get("error").and_then(|v| v.as_str()).unwrap_or("");
+    let description = value
+        .get("error_description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let message = match code {
+        "invalid_client" => "Google rejected the OAuth client (invalid_client). Check the Desktop app client ID and its matching client secret in Settings → Backup.",
+        "invalid_request" if description.contains("client_secret") => "Google requires a client secret for this OAuth client. Save its matching client secret in Settings → Backup, then start Connect again.",
+        "invalid_grant" => "Google rejected the authorization (invalid_grant). Start Connect again; authorization codes are single-use and can expire. Check your system clock if this continues.",
+        "redirect_uri_mismatch" => "Google rejected the callback address (redirect_uri_mismatch). Use an OAuth client of type Desktop app for the installed app.",
+        "unauthorized_client" => "This OAuth client cannot use this sign-in flow (unauthorized_client). Use a Desktop app OAuth client.",
+        "access_denied" => "Google denied access (access_denied). Check your account permissions and the OAuth app's test-user or organization restrictions.",
+        "invalid_scope" => "Google rejected the requested permissions (invalid_scope). Check the OAuth app configuration.",
+        "invalid_request" => "Google rejected the token request (invalid_request). Check the OAuth client configuration and start Connect again.",
+        _ if status.is_server_error() => "Google's token service is temporarily unavailable. Try Connect again later.",
+        _ => "Google rejected the token request. Check the OAuth client configuration and try Connect again.",
+    };
+    CoreError::Google(format!("{message} (HTTP {})", status.as_u16()))
+}
+
+/// Exchanges the authorization code using PKCE and an optional matching client secret.
 pub async fn exchange_code(
     http: &reqwest::Client,
     config: &GoogleConfig,
@@ -133,7 +165,12 @@ pub async fn exchange_code(
         ("grant_type", "authorization_code"),
         ("redirect_uri", redirect_uri),
     ];
-    if let Some(secret) = config.client_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(secret) = config
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         form.push(("client_secret", secret));
     }
     token_request(http, config, &form).await
@@ -151,7 +188,12 @@ pub async fn refresh_access_token(
         ("refresh_token", refresh_token),
         ("grant_type", "refresh_token"),
     ];
-    if let Some(secret) = config.client_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(secret) = config
+        .client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         form.push(("client_secret", secret));
     }
     token_request(http, config, &form).await
@@ -211,7 +253,10 @@ mod tests {
     #[test]
     fn pkce_s256_matches_reference_vector() {
         let pkce = Pkce::from_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".to_string());
-        assert_eq!(pkce.challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(
+            pkce.challenge,
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
     }
 
     #[test]
@@ -245,5 +290,42 @@ mod tests {
         }
         assert!(url.contains(&pkce.challenge));
         assert!(url.contains("drive.appdata"));
+    }
+
+    #[test]
+    fn missing_client_secret_has_an_actionable_error_without_echoing_credentials() {
+        let error = token_error(reqwest::StatusCode::BAD_REQUEST, r#"{"error":"invalid_request","error_description":"client_secret is missing","code":"private-code","client_secret":"private-secret"}"#).to_string();
+        assert!(error.contains("requires a client secret"));
+        assert!(!error.contains("private-code"));
+        assert!(!error.contains("private-secret"));
+    }
+
+    #[test]
+    fn token_failures_never_display_raw_provider_responses() {
+        for body in [
+            r#"{"error":"invalid_grant","error_description":"private-authorization-code"}"#,
+            r#"{"error":"unexpected-private-value","access_token":"private-access-token"}"#,
+            "<html>private-response</html>",
+        ] {
+            let error = token_error(reqwest::StatusCode::BAD_REQUEST, body).to_string();
+            assert!(error.contains("HTTP 400"));
+            assert!(!error.contains("private-"));
+        }
+    }
+
+    #[test]
+    fn client_and_callback_errors_explain_how_to_fix_configuration() {
+        let invalid_client = token_error(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"error":"invalid_client"}"#,
+        )
+        .to_string();
+        assert!(invalid_client.contains("matching client secret"));
+        let redirect = token_error(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":"redirect_uri_mismatch"}"#,
+        )
+        .to_string();
+        assert!(redirect.contains("Desktop app"));
     }
 }
