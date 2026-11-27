@@ -23,9 +23,12 @@ import type {
   DriveBackupInfo,
   BackupRun,
   RestoreResult,
+  ShareImportResult,
 } from './transport';
 
 export const tauriTransport: Transport = {
+  resizeTopicPages: (id, input) => invoke('resize_topic_pages', { id, input }),
+  unfurlBookmark: (url) => invoke('bookmark_unfurl', { url }),
   ping: () => invoke<string>('ping'),
 
   listNotebooks: (filter: NotebookFilter = 'all', sort: NotebookSort = 'edited', q?: string) =>
@@ -43,6 +46,8 @@ export const tauriTransport: Transport = {
   deleteNotebook: (id) => invoke<void>('delete_notebook', { id }),
   exportNotebook: (id) => invoke<string>('export_notebook', { id }),
   importNotebook: (archive, name) => invoke<Notebook>('import_notebook', { archive, name }),
+  exportShare: (kind, id) => invoke<string>('export_share', { kind, id }),
+  importShare: (archive, destinationId, name) => invoke<ShareImportResult>('import_share', { archive, destinationId, name }),
 
   listPagePresets: () => invoke<PagePreset[]>('list_page_presets'),
   listUiPresets: () => invoke<UiPreset[]>('list_ui_presets'),
@@ -72,7 +77,7 @@ export const tauriTransport: Transport = {
 
   listTopics: (chapterId) => invoke<Topic[]>('list_topics', { chapterId }),
   loadTopic: (id) => invoke<Topic>('load_topic', { id }),
-  createTopic: (chapterId, name, id) => invoke<Topic>('create_topic', { chapterId, name, id }),
+  createTopic: (chapterId, name, id, layout) => invoke<Topic>('create_topic', { chapterId, name, id, layout }),
   updateTopic: (id, patch: TopicPatch) => invoke<Topic>('update_topic', { id, ...patch }),
   deleteTopic: (id) => invoke<void>('delete_topic', { id }),
   listTopicPages: (topicId) => invoke<TopicPage[]>('list_topic_pages', { topicId }),

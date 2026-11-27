@@ -22,6 +22,7 @@ import type {
   DriveBackupInfo,
   BackupRun,
   RestoreResult,
+  ShareImportResult,
 } from './transport';
 
 export const BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
@@ -32,11 +33,12 @@ async function get<T>(path: string): Promise<T> {
   return res.json();
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -77,6 +79,8 @@ async function del(path: string): Promise<void> {
 }
 
 export const httpTransport: Transport = {
+  resizeTopicPages: (id, input) => post(`/api/topics/${id}/page-size`, input),
+  unfurlBookmark: (url) => post('/api/bookmarks/unfurl', { url }, AbortSignal.timeout(25_000)),
   async ping() {
     const data = await get<{ message: string }>('/api/ping');
     return data.message;
@@ -99,6 +103,8 @@ export const httpTransport: Transport = {
   deleteNotebook: (id) => del(`/api/notebooks/${id}`),
   exportNotebook: (id) => get<string>(`/api/notebooks/${id}/export`),
   importNotebook: (archive, name) => post<Notebook>('/api/notebooks/import', { archive, name }),
+  exportShare: (kind, id) => get<string>(`/api/share/${kind}/${id}`),
+  importShare: (archive, destinationId, name) => post<ShareImportResult>('/api/share/import', { archive, destination_id: destinationId, name }),
 
   listPagePresets: () => get<PagePreset[]>('/api/page-presets'),
   listUiPresets: () => get<UiPreset[]>('/api/ui-presets'),
@@ -131,8 +137,8 @@ export const httpTransport: Transport = {
 
   listTopics: (chapterId) => get<Topic[]>(`/api/chapters/${chapterId}/topics`),
   loadTopic: (id) => get<Topic>(`/api/topics/${id}`),
-  createTopic: (chapterId, name, id) =>
-    post<Topic>('/api/topics', { chapter_id: chapterId, name, id }),
+  createTopic: (chapterId, name, id, layout) =>
+    post<Topic>('/api/topics', { chapter_id: chapterId, name, id, layout }),
   updateTopic: (id, p: TopicPatch) =>
     patch<Topic>(`/api/topics/${id}`, { name: p.name ?? null, position: p.position ?? null }),
   deleteTopic: (id) => del(`/api/topics/${id}`),
