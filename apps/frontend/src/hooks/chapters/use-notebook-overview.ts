@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { api, type Chapter, type Notebook, type Topic } from '@/lib/ipc';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { api, type Chapter, type CreateTopicOptions, type Notebook, type Topic } from '@/lib/ipc';
 import { errorText } from '@/lib/utils';
 import { useReloadKey } from '@/hooks/use-reload-key';
 
@@ -22,6 +22,7 @@ interface ListState<T> {
  *  the loading state by derivation instead of a second render pass. */
 export function useNotebookOverview(notebookId: string) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const [notebookState, setNotebookState] = useState<NotebookLoadState | null>(null);
   const activeNotebook = notebookState?.id === notebookId ? notebookState : null;
@@ -81,7 +82,7 @@ export function useNotebookOverview(notebookId: string) {
 
   // the selection is derived: the picked chapter, or the first one
   const selected = chapters?.length
-    ? (chapters.find((c) => c.id === selectedId) ?? chapters[0])
+    ? (chapters.find((c) => c.id === (selectedId ?? searchParams.get('chapter'))) ?? chapters[0])
     : null;
   const selectedResolvedId = selected?.id ?? null;
 
@@ -104,7 +105,7 @@ export function useNotebookOverview(notebookId: string) {
     return () => {
       cancelled = true;
     };
-  }, [selectedResolvedId]);
+  }, [selectedResolvedId, reloadKey]);
 
   const topics = topicsState?.id === selectedResolvedId ? topicsState.items : null;
 
@@ -120,13 +121,19 @@ export function useNotebookOverview(notebookId: string) {
   const totalTopics = chapters?.reduce((acc, c) => acc + c.topics_count, 0) ?? 0;
 
   // ---- actions: all throw on failure so the caller keeps dialogs open ----
-  const createTopic = async (name: string) => {
+  const createTopic = async (name: string, layout: CreateTopicOptions) => {
     if (!selected) return;
-    const topic = await api.createTopic(selected.id, name);
+    const topic = await api.createTopic(selected.id, name, undefined, layout);
     setTopicsState((prev) =>
       prev && prev.id === selected.id ? { id: prev.id, items: [...prev.items, topic] } : prev,
     );
     reload(); // refresh the chapter counters in the sidebar
+  };
+
+  const importTopic = async (archive: string, name: string) => {
+    if (!selected) throw new Error('Choose a chapter before importing a topic.');
+    await api.importShare(archive, selected.id, name);
+    reload();
   };
 
   const renameChapter = async (chapter: Chapter, name: string) => {
@@ -196,6 +203,7 @@ export function useNotebookOverview(notebookId: string) {
     setSearch,
     reload,
     createTopic,
+    importTopic,
     renameChapter,
     deleteChapter,
     renameTopic,

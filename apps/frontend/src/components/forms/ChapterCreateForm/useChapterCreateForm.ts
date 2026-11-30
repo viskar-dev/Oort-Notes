@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { standardSchemaResolver } from '@hookform/resolvers/standard-schema';
-import { api, type CanvasType, type PagePreset, type UiPreset } from '@/lib/ipc';
+import { api, type UiPreset } from '@/lib/ipc';
 import { errorText } from '@/lib/utils';
 import { toast } from 'sonner';
+import { useOortImport } from '@/hooks/use-oort-import';
 import {
   chapterCreateFormSchema,
   type ChapterCreateFormValues,
@@ -19,22 +20,11 @@ export function useChapterCreateForm({
   notebookId: string;
   onCreated: () => void;
 }) {
-  const [presets, setPresets] = useState<PagePreset[] | null>(null);
   const [uiPresets, setUiPresets] = useState<UiPreset[]>([]);
-  const [optionsError, setOptionsError] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
 
-  // both lists are independent — fetch them in parallel
   useEffect(() => {
     let cancelled = false;
-    void api
-      .listPagePresets()
-      .then((p) => {
-        if (!cancelled) setPresets(p);
-      })
-      .catch((e) => {
-        if (!cancelled) setOptionsError(errorText(e));
-      });
     void api
       .listUiPresets()
       .then((p) => {
@@ -50,22 +40,25 @@ export function useChapterCreateForm({
 
   const form = useForm<ChapterCreateFormValues>({
     resolver: standardSchemaResolver(chapterCreateFormSchema),
-    defaultValues: { name: '', canvasType: 'infinite', presetId: 'a4-portrait', uiPresetId: '' },
+    defaultValues: { name: '', uiPresetId: '' },
   });
 
-  const canvasType = form.watch('canvasType');
   const name = form.watch('name');
-  const uiPresetId = form.watch('uiPresetId');
+  const importFile = useOortImport('chapter', ({ name }) => {
+    form.setValue('name', name, { shouldValidate: true, shouldDirty: true });
+  });
 
   const submit = form.handleSubmit(async (values) => {
+    if (importFile.loading || importFile.error) return;
     setServerError(null);
     try {
-      await api.createChapter(notebookId, values.name.trim(), values.canvasType as CanvasType, {
-        pagePresetId: values.canvasType === 'page' ? values.presetId : undefined,
+      if (importFile.selection) {
+        await api.importShare(importFile.selection.archive, notebookId, values.name.trim());
+      } else await api.createChapter(notebookId, values.name.trim(), 'infinite', {
         uiPresetId: values.uiPresetId || undefined,
       });
       onCreated();
-      toast.success('Chapter created', { description: values.name.trim() });
+      toast.success(importFile.selection ? 'Chapter imported' : 'Chapter created', { description: values.name.trim() });
     } catch (e) {
       setServerError(errorText(e));
     }
@@ -73,13 +66,10 @@ export function useChapterCreateForm({
 
   return {
     form,
-    canvasType,
     name,
-    uiPresetId,
-    presets,
     uiPresets,
-    optionsError,
     serverError,
+    importFile,
     isSubmitting: form.formState.isSubmitting,
     submit,
   };

@@ -39,6 +39,7 @@ export function useNotebookDialogs({
       toast.success('Notebook created', { description: input.name });
     } catch (e) {
       onError(errorText(e));
+      throw e;
     }
   };
 
@@ -49,6 +50,7 @@ export function useNotebookDialogs({
       toast.success('Notebook imported', { description: name });
     } catch (e) {
       onError(errorText(e));
+      throw e;
     }
   };
 

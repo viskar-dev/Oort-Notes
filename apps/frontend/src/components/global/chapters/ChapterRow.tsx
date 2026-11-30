@@ -7,8 +7,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { accentOpacity } from '@/components/global/notebooks/notebook-utils';
-import { CanvasTypeIcon } from './CanvasTypeIcon';
 import type { Chapter } from '@/lib/ipc';
+import { exportOort } from '@/lib/oort-share';
 
 /** One chapter row (h-11): number slot, name, and one right slot that shows
  *  the topic count and swaps to the ⋯ menu on hover/focus. Click selects the
@@ -29,7 +29,7 @@ export function ChapterRow({
   onDelete: (chapter: Chapter) => void;
 }) {
   const navigate = useNavigate();
-  const openCanvas = () => navigate(`/chapters/${chapter.id}`);
+  const openCanvas = () => { if (chapter.topics_count) navigate(`/chapters/${chapter.id}`); };
 
   return (
     <div
@@ -68,15 +68,9 @@ export function ChapterRow({
         {chapter.name}
       </span>
 
-      {/* canvas type + count ⋄ menu: one reserved slot; the tiny type icon
-          sits left of the count and hover swaps both for the menu */}
-      {/* One right-side state at a time: the type icon + count, or the ⋯
-          menu on hover/focus, in the same fixed-width slot. Hide the
-          default cluster for both hover and focus-within so selecting a
-          row cannot show all three at once. */}
+      {/* Reserve one slot for the topic count and the options menu. */}
       <span className="relative h-7 w-12 shrink-0">
         <span className="absolute inset-0 flex items-center justify-end gap-1.5 pr-1 group-hover:hidden group-focus-within:hidden">
-          <CanvasTypeIcon type={chapter.canvas_type} />
           <span className="text-xs text-fg-3 tabular-nums">{chapter.topics_count}</span>
         </span>
         <span
@@ -104,6 +98,12 @@ export function ChapterRow({
                 className="h-8 rounded-md hover:bg-white/[0.04] text-[13px]"
               >
                 Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => void exportOort('chapter', chapter)}
+                className="h-8 rounded-md text-[13px]"
+              >
+                Export .oort
               </DropdownMenuItem>
               <DropdownMenuItem
                 variant="destructive"
