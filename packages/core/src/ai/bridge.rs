@@ -72,6 +72,8 @@ pub trait Bridge: Send + Sync {
     /// Emit a lifecycle notification (grouped undo markers). Optional.
     fn notify(&self, _event: &'static str) {}
 
+    fn is_cancelled(&self, _origin: CallOrigin) -> bool { false }
+
     /// Point the desktop app at a canvas after `open_canvas` pinned it.
     /// Optional and desktop-specific: hosts without routing do nothing —
     /// the pin makes the canvas the AI's target even if no view switches.

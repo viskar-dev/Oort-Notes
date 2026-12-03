@@ -21,6 +21,13 @@ pub struct ActiveCanvas {
     pub id: String,
     pub name: String,
     pub canvas_type: String,
+    topic: Option<crate::Topic>,
+}
+
+impl ActiveCanvas {
+    pub(super) fn target_id(&self) -> &str {
+        self.topic.as_ref().map_or(&self.id, |topic| &topic.id)
+    }
 }
 
 /// What dispatch needs to run: the shared database and, when a webview bridge
@@ -45,11 +52,25 @@ impl DispatchCtx<'_> {
         else {
             return Ok(None);
         };
+        if id.starts_with('{') {
+            let pin: config::TopicCanvasPin = serde_json::from_str(&id)?;
+            return match repo::load_topic(self.pool, &pin.topic_id).await {
+                Ok(topic) if topic.chapter_id == pin.chapter_id => Ok(Some(ActiveCanvas {
+                    id: pin.chapter_id,
+                    name: topic.name.clone(),
+                    canvas_type: topic.canvas_type.clone(),
+                    topic: Some(topic),
+                })),
+                Ok(_) | Err(CoreError::NotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            };
+        }
         match repo::load_chapter(self.pool, &id).await {
             Ok(chapter) => Ok(Some(ActiveCanvas {
                 id: chapter.id,
                 name: chapter.name,
                 canvas_type: chapter.canvas_type,
+                topic: None,
             })),
             // The pointer survived a deleted chapter: treat as no canvas.
             Err(CoreError::NotFound(_)) => Ok(None),
@@ -60,18 +81,25 @@ impl DispatchCtx<'_> {
 
 /// Run one tool call by name. `args` must be the tool's argument object; it is
 /// validated against the registry schema (via the typed args structs) before
-/// anything executes. Internal tools are callable only through here — external
-/// surfaces (MCP, the model's tool list) never offer them.
+/// anything executes. Internal transports are invoked directly by trusted handlers.
 pub async fn dispatch(ctx: &DispatchCtx<'_>, name: &str, args: Value) -> Result<Value, CoreError> {
     let def = tools::tool_def(name)
         .ok_or_else(|| CoreError::NotFound(format!("no tool named {name}")))?;
+    if def.internal {
+        return Err(CoreError::Ai("internal tools cannot be called through public dispatch".into()));
+    }
 
     validate_args(name, args.clone())?;
 
-    match def.target {
+    let started = std::time::Instant::now();
+    let result = match def.target {
         Target::Rust => rust_tool(ctx, name, args).await,
         Target::Frontend => frontend_tool(ctx, name, args).await,
+    };
+    if std::env::var_os("OORT_AI_METRICS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        tracing::info!(target: "oort_ai_metrics", tool = def.name, elapsed_ms = started.elapsed().as_millis() as u64, ok = result.is_ok(), "tool completed");
     }
+    result
 }
 
 /// Enforce the argument schema: parse the raw value into the tool's typed
@@ -81,6 +109,9 @@ fn validate_args(name: &str, args: Value) -> Result<(), CoreError> {
     use params as a;
     let err = |e: serde_json::Error| CoreError::Ai(format!("invalid arguments for {name}: {e}"));
     let checked = match name {
+        "generate_images" => serde_json::from_value::<a::GenerateImagesArgs>(args).map(|_| ()),
+        "search_icons" => serde_json::from_value::<a::SearchIconsArgs>(args).map(|_| ()),
+        "create_icons" => serde_json::from_value::<a::CreateIconsArgs>(args).map(|_| ()),
         "get_canvas" | "get_selection" | "get_snapshot" => {
             serde_json::from_value::<a::GetCanvasArgs>(args).map(|_| ())
         }
@@ -127,22 +158,38 @@ async fn frontend_tool(
         .active_canvas()
         .await?
         .ok_or_else(|| CoreError::Ai("no canvas is open — open a canvas in the app first".into()))?;
-    bridge::call_frontend_tool(bridge, name, args, &active.id, ctx.origin).await
+    bridge::call_frontend_tool(bridge, name, args, active.target_id(), ctx.origin).await
 }
 
 /// Rust-target tools, implemented against the database (and, for save_canvas,
 /// the open canvas through the bridge).
 async fn rust_tool(ctx: &DispatchCtx<'_>, name: &str, args: Value) -> Result<Value, CoreError> {
     match name {
+        "generate_images" => super::images::generate_images(ctx, tools::parse_args(name, args)?).await,
+        "search_icons" => {
+            let a: params::SearchIconsArgs = tools::parse_args(name, args)?;
+            let query = a.query.trim();
+            if query.is_empty() || query.len() > 200 {
+                return Err(CoreError::Ai("icon query must contain 1–200 bytes".into()));
+            }
+            let limit = a.limit.unwrap_or(12).clamp(1, 24) as usize;
+            let result = crate::icons::search(query, Some(32)).await?;
+            let icons: Vec<&str> = result["icons"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).take(limit).collect();
+            Ok(serde_json::json!({ "icons": icons, "returned": icons.len() }))
+        }
         "get_active_canvas" => {
             let _: params::GetActiveCanvasArgs = tools::parse_args(name, args)?;
             match ctx.active_canvas().await? {
-                Some(c) => Ok(serde_json::json!({
-                    "active": true,
-                    "id": c.id,
-                    "name": c.name,
-                    "canvas_type": c.canvas_type,
-                })),
+                Some(c) => {
+                    let mut value = serde_json::json!({
+                        "active": true, "id": c.id, "name": c.name, "canvas_type": c.canvas_type,
+                    });
+                    if let Some(topic) = c.topic {
+                        value["topic_id"] = topic.id.into();
+                    }
+                    Ok(value)
+                }
                 None => Ok(serde_json::json!({ "active": false })),
             }
         }
@@ -252,15 +299,23 @@ async fn rust_tool(ctx: &DispatchCtx<'_>, name: &str, args: Value) -> Result<Val
                 .active_canvas()
                 .await?
                 .ok_or_else(|| CoreError::Ai("no canvas is open — open a canvas in the app first".into()))?;
-            let chapter = repo::load_chapter(ctx.pool, &active.id).await?;
-            if chapter.canvas_type != "page" {
+            if active.canvas_type != "page" {
                 return Err(CoreError::Ai(
                     "only page-type canvases have a sheet size".into(),
                 ));
             }
-            let width = args.page_width.unwrap_or(chapter.page_width.unwrap_or(800));
-            let height = args.page_height.unwrap_or(chapter.page_height.unwrap_or(1100));
-            repo::set_chapter_page_size(ctx.pool, &chapter.id, Some(width), Some(height)).await?;
+            let (width, height) = if let Some(topic) = active.topic {
+                let width = args.page_width.or(topic.page_width).unwrap_or(800);
+                let height = args.page_height.or(topic.page_height).unwrap_or(1100);
+                repo::set_topic_page_size(ctx.pool, &topic.id, width, height).await?;
+                (width, height)
+            } else {
+                let chapter = repo::load_chapter(ctx.pool, &active.id).await?;
+                let width = args.page_width.or(chapter.page_width).unwrap_or(800);
+                let height = args.page_height.or(chapter.page_height).unwrap_or(1100);
+                repo::set_chapter_page_size(ctx.pool, &chapter.id, Some(width), Some(height)).await?;
+                (width, height)
+            };
             Ok(serde_json::json!({
                 "updated": true,
                 "page_width": width,
@@ -275,7 +330,20 @@ async fn rust_tool(ctx: &DispatchCtx<'_>, name: &str, args: Value) -> Result<Val
         "open_canvas" => {
             let args: params::OpenCanvasArgs = tools::parse_args(name, args)?;
             let chapter = repo::load_chapter(ctx.pool, &args.chapter_id).await?;
-            config::set_active_canvas(ctx.pool, Some(&chapter.id)).await?;
+            let topic = match repo::list_topics(ctx.pool, &chapter.id).await?.into_iter().next() {
+                Some(topic) => topic,
+                None => {
+                    let id = format!("{}-first-topic", chapter.id);
+                    let layout = repo::TopicLayout {
+                        canvas_type: Some(chapter.canvas_type.clone()),
+                        page_preset_id: chapter.page_preset_id.clone(),
+                        page_width: chapter.page_width,
+                        page_height: chapter.page_height,
+                    };
+                    repo::create_topic_with_layout(ctx.pool, &id, &chapter.id, "Topic 1", layout).await?
+                }
+            };
+            config::set_active_topic(ctx.pool, &chapter.id, &topic.id).await?;
             // The desktop shell routes to the canvas (an event the webview
             // listens for); hosts without a canvas bridge only get the pin.
             if let Some(bridge) = ctx.bridge {
@@ -285,7 +353,8 @@ async fn rust_tool(ctx: &DispatchCtx<'_>, name: &str, args: Value) -> Result<Val
                 "opened": true,
                 "id": chapter.id,
                 "name": chapter.name,
-                "canvas_type": chapter.canvas_type,
+                "topic_id": topic.id,
+                "canvas_type": topic.canvas_type,
             }))
         }
 
@@ -299,7 +368,11 @@ async fn rust_tool(ctx: &DispatchCtx<'_>, name: &str, args: Value) -> Result<Val
             let limit = args.limit.unwrap_or(50).clamp(1, 200);
             let offset = args.offset.unwrap_or(0);
             let rows: Vec<(String, String, String, i64, String, String, i64, i64)> = sqlx::query_as(
-                "SELECT c.id, c.name, c.canvas_type, c.updated_at, n.id, n.name,
+                "SELECT c.id, c.name,
+                  (SELECT CASE WHEN COUNT(DISTINCT t.canvas_type) > 1 THEN 'mixed'
+                        ELSE COALESCE(MIN(t.canvas_type), c.canvas_type) END
+                     FROM v_topics t WHERE t.chapter_id = c.id),
+                  c.updated_at, n.id, n.name,
                   (SELECT COUNT(*) FROM topics t
                      WHERE t.chapter_id = c.id AND t.deleted_at IS NULL) AS topic_count,
                   (SELECT COUNT(*) FROM topic_pages p JOIN topics t2 ON t2.id = p.topic_id
@@ -348,7 +421,7 @@ async fn rust_tool(ctx: &DispatchCtx<'_>, name: &str, args: Value) -> Result<Val
                 bridge,
                 "get_snapshot",
                 serde_json::json!({}),
-                &active.id,
+                active.target_id(),
                 ctx.origin,
             )
             .await?;
