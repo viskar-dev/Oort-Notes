@@ -24,25 +24,29 @@ export interface AiGhostBox {
   y: number;
   w: number;
   h: number;
+  label?: string;
+  purpose?: 'image';
+  pageId?: string;
 }
 
 interface AiGhostState {
   ghosts: AiGhostBox[];
   /** Announce one executor's target boxes; returns the batch id for removal. */
   push: (
-    boxes: Array<{ kind?: 'create' | 'edit'; x: number; y: number; w: number; h: number }>,
+    boxes: Array<{ kind?: 'create' | 'edit'; x: number; y: number; w: number; h: number; label?: string; purpose?: 'image'; pageId?: string }>,
   ) => string;
   /** Withdraw one executor's ghosts (replace with the real shapes). */
   remove: (batch: string) => void;
   /** Turn ended or failed: nothing may keep glowing. */
   clear: () => void;
+  clearTransient: () => void;
 }
 
 let seq = 0;
 
 /** The glow beat before real shapes replace the ghosts. Mutable on purpose:
  *  tests set it near 0 so executor tests don't eat a dwell per creation. */
-export const ghostConfig = { dwellMs: 650 };
+export const ghostConfig = { dwellMs: 0 };
 
 export const useAiGhostStore = create<AiGhostState>((set) => ({
   ghosts: [],
@@ -54,13 +58,13 @@ export const useAiGhostStore = create<AiGhostState>((set) => ({
         ...boxes
           .filter(
             (box) =>
-              box.w > 0 && box.h > 0 && Number.isFinite(box.x) && Number.isFinite(box.y),
+              box.w > 0 && box.h > 0 && [box.x, box.y, box.w, box.h].every(Number.isFinite),
           )
-          .map((box) => ({
+          .map((box, index) => ({
             kind: box.kind ?? ('create' as const),
             ...box,
             batch,
-            id: `${batch}:${state.ghosts.length}`,
+            id: `${batch}:${index}`,
           })),
       ],
     }));
@@ -72,4 +76,5 @@ export const useAiGhostStore = create<AiGhostState>((set) => ({
     }));
   },
   clear: () => set({ ghosts: [] }),
+  clearTransient: () => set(state => ({ ghosts: state.ghosts.filter(ghost => ghost.purpose === 'image') })),
 }));
