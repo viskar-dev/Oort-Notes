@@ -1,4 +1,5 @@
 import type { Editor } from 'tldraw';
+import { createPortal } from 'react-dom';
 import { useAiGhostStore } from '../ghost-store';
 import { useCameraTick } from '../use-camera-tick';
 import { GlareBlock } from './ai-mark';
@@ -26,12 +27,13 @@ export function AiGhostLayer({ getEditor }: { getEditor: () => Editor | null }) 
 
   const zoom = editor.getZoomLevel?.() ?? 1;
 
-  return (
-    <div aria-hidden className="pointer-events-none absolute inset-0 z-30">
+  return createPortal(
+    <div className="pointer-events-none fixed inset-0 z-30" data-testid="ai-ghost-layer">
       {ghosts.map((ghost) => {
+        if (ghost.pageId && ghost.pageId !== editor.getCurrentPageId()) return null;
         const tl = editor.pageToScreen({ x: ghost.x, y: ghost.y });
-        const w = Math.max(ghost.w * zoom, 28);
-        const h = Math.max(ghost.h * zoom, 20);
+        const w = ghost.purpose === 'image' ? ghost.w * zoom : Math.max(ghost.w * zoom, 28);
+        const h = ghost.purpose === 'image' ? ghost.h * zoom : Math.max(ghost.h * zoom, 20);
         // Off-screen ghosts don't render (the camera keeps them truthful
         // whenever the user pans back).
         if (tl.x > window.innerWidth || tl.y > window.innerHeight || tl.x + w < 0 || tl.y + h < 0) {
@@ -43,6 +45,9 @@ export function AiGhostLayer({ getEditor }: { getEditor: () => Editor | null }) 
         return (
           <div
             key={ghost.id}
+            data-testid={ghost.purpose === 'image' ? 'ai-image-placeholder' : 'ai-canvas-ghost'}
+            role={ghost.purpose === 'image' ? 'status' : undefined}
+            aria-label={ghost.label}
             className={
               ghost.kind === 'edit'
                 ? // Transforming: dashed card ON the shape — the shape stays
@@ -54,9 +59,10 @@ export function AiGhostLayer({ getEditor }: { getEditor: () => Editor | null }) 
             style={{ left: tl.x, top: tl.y, width: w, height: h }}
           >
             <GlareBlock faint={ghost.kind === 'edit'} className="h-full w-full rounded-lg" />
+            {ghost.label && <span className="absolute inset-0 flex items-center justify-center px-3 text-center text-xs text-white/70">{ghost.label}</span>}
           </div>
         );
       })}
-    </div>
+    </div>, document.body,
   );
 }

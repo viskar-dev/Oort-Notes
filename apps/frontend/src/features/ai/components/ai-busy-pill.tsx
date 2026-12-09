@@ -1,4 +1,5 @@
 import { useAiBusyStore } from '../busy-store';
+import { useAiGhostStore } from '../ghost-store';
 
 /**
  * Canvas-level "AI is working…" pill: visible whenever at least one canvas
@@ -8,15 +9,16 @@ import { useAiBusyStore } from '../busy-store';
  */
 export function AiBusyPill() {
   const calls = useAiBusyStore((s) => s.calls);
-  const busy = calls > 0;
+  const generatingImage = useAiGhostStore((s) => s.ghosts.some((ghost) => ghost.purpose === 'image'));
+  const busy = calls > 0 && !generatingImage;
+  if (!busy) return null;
 
   return (
     <div
+      data-testid="ai-busy-pill"
+      role="status"
       aria-live="polite"
-      aria-hidden={!busy}
-      className={`pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2 transition-opacity duration-150 ${
-        busy ? 'opacity-100' : 'opacity-0'
-      }`}
+      className="pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2"
     >
       <span className="flex items-center gap-2 rounded-lg border border-[#24232c] bg-[#111016] px-3 py-1.5 text-xs text-[#a09fab] shadow-[0_4px_14px_rgba(0,0,0,0.4)]">
         <span

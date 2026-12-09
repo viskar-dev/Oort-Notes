@@ -38,6 +38,9 @@ export const useAiCanvasPromptStore = create<AiCanvasPromptState>((set, get) => 
   selection: [],
 
   capture: (editor, clientX, clientY) => {
+    // An open prompt owns its captured geometry. Further context menus may
+    // select shapes, but must not move a submitted request's loading mark.
+    if (get().open) return;
     // Defensive by design: this runs from a window-level listener, so any
     // editor quirk must degrade to "no capture", never to an exception
     // (an unhandled rejection in the page would be hostile to the user).
@@ -61,6 +64,7 @@ export const useAiCanvasPromptStore = create<AiCanvasPromptState>((set, get) => 
   },
 
   openPrompt: () => {
+    if (get().open) return false;
     if (!get().at || !get().page) return false;
     set({ open: true });
     return true;

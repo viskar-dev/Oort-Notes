@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Editor } from 'tldraw';
 import { useAiStore, type ConversationEvent } from '../ai-store';
 import { useAiCanvasPromptStore } from '../canvas-prompt-store';
@@ -6,6 +7,7 @@ import { MUTATING_TOOLS } from '../executors';
 import { outlineShapes } from '../canvas-outline';
 import { useCameraTick } from '../use-camera-tick';
 import { OortMark } from './ai-mark';
+import { useAiGhostStore } from '../ghost-store';
 
 /** Did this turn's slice actually edit the canvas? A turn that ran no
  *  mutating tool is a reply to the user (a clarification/refusal/answer),
@@ -16,6 +18,7 @@ function didEditCanvas(slice: ConversationEvent[]): boolean {
     (event) =>
       event.kind === 'agent' &&
       event.role === 'tool' &&
+      event.ok === true &&
       event.tool !== null &&
       MUTATING_TOOLS.has(event.tool),
   );
@@ -35,6 +38,8 @@ export function AiCanvasPrompt({ getEditor }: { getEditor: () => Editor | null }
     const onContextMenu = (event: MouseEvent) => {
       if (event.button !== 2) return;
       const { clientX, clientY } = event;
+      const container = getEditor()?.getContainer();
+      if (!container || !(event.target instanceof Node) || !container.contains(event.target)) return;
       // After tldraw handled the same event: selection then reflects the
       // click (a right-click on a shape selects that shape).
       timer = window.setTimeout(() => {
@@ -50,7 +55,7 @@ export function AiCanvasPrompt({ getEditor }: { getEditor: () => Editor | null }
   }, [getEditor]);
 
   if (!open || !at) return null;
-  return <AiCanvasPromptCard getEditor={getEditor} onClose={close} at={at} />;
+  return createPortal(<AiCanvasPromptCard getEditor={getEditor} onClose={close} at={at} />, document.body);
 }
 
 function AiCanvasPromptCard({
@@ -69,7 +74,8 @@ function AiCanvasPromptCard({
    *  rendered on the canvas itself (ghost glows form where shapes land);
    *  this card only tells "working" here — the answer text lives in the AI
    *  assistant panel, which shows the full live transcript. */
-  const [pending, setPending] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ text: string; page: { x: number; y: number } } | null>(null);
+  const generatingImage = useAiGhostStore((s) => s.ghosts.some((ghost) => ghost.purpose === 'image'));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Camera moves must re-place the card once it is world-anchored.
   useCameraTick(getEditor);
@@ -116,7 +122,7 @@ function AiCanvasPromptCard({
   let pos = at;
   if (working) {
     const editor = getEditor();
-    if (editor && typeof editor.pageToScreen === 'function') pos = editor.pageToScreen(page);
+    if (editor && typeof editor.pageToScreen === 'function') pos = editor.pageToScreen(pending.page);
   }
 
   const submit = () => {
@@ -150,7 +156,7 @@ function AiCanvasPromptCard({
 
     const startIndex = useAiStore.getState().events.length;
     setInput('');
-    setPending(text);
+    setPending({ text, page: { ...page } });
     void useAiStore
       .getState()
       .send(text, context)
@@ -177,13 +183,13 @@ function AiCanvasPromptCard({
   };
 
   const inputRow = (
-    <div className="flex items-center gap-2">
+    <div className="flex w-full min-w-0 items-center gap-2">
       <OortMark working={working} />
       <textarea
         ref={textareaRef}
         rows={1}
         placeholder={working ? 'Working on it…' : 'What should the AI do right here?'}
-        className="min-h-5 flex-1 resize-none bg-transparent text-sm outline-none placeholder:text-faint"
+        className="min-h-5 w-0 min-w-0 flex-1 resize-none bg-transparent text-sm outline-none placeholder:text-faint"
         value={input}
         onChange={(e) => setInput(e.target.value)}
         onKeyDown={(e) => {
@@ -201,6 +207,11 @@ function AiCanvasPromptCard({
     </div>
   );
 
+  // The reserved image slot is the loading indicator for image generation.
+  // Keep this component mounted to settle its turn, but don't show a second
+  // circular logo alongside the image placeholder.
+  if (working && generatingImage) return null;
+
   return (
     <div
       data-testid="ai-canvas-prompt"
@@ -208,11 +219,11 @@ function AiCanvasPromptCard({
         'fixed z-50 flex flex-col bg-[#111016] text-[#f4f4f6] ring-1 ring-[#24232c] shadow-lg shadow-black/25',
         working
           ? 'h-11 w-11 items-center justify-center rounded-full'
-          : 'w-80 flex-row items-center rounded-full py-2 pr-2 pl-3',
+          : 'w-80 max-w-[calc(100vw-2rem)] flex-row items-center rounded-full py-2 pr-2 pl-3',
       ].join(' ')}
       style={{
-        left: Math.min(pos.x, Math.max(0, window.innerWidth - (working ? 64 : 344))),
-        top: Math.min(pos.y, Math.max(0, window.innerHeight - 120)),
+        left: working ? pos.x : Math.min(pos.x, Math.max(0, window.innerWidth - 344)),
+        top: working ? pos.y : Math.min(pos.y, Math.max(0, window.innerHeight - 120)),
       }}
       onPointerDown={(e) => e.stopPropagation()}
     >
