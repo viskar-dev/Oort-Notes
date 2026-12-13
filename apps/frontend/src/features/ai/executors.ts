@@ -17,6 +17,8 @@
 
 import { getSnapshot, toRichText, type Box, type Editor, type TLShapeId } from 'tldraw';
 import { prepareSvg } from '@/features/canvas/svg-diagram/svg-diagram-shape';
+import { createLibraryIcons } from './icon-tools';
+import { imageGeneration } from './image-tools';
 import { CODE_LANGUAGES } from '@/features/canvas/code-block/code-block-shape';
 import { parseMarkdownTable, createTableFromMarkdown } from '@/features/canvas/table-shape';
 import { outlineShapes, fullShapeState } from './canvas-outline';
@@ -45,6 +47,8 @@ const CREATE_TYPES = new Set(['geo', 'text', 'note', 'arrow', 'line', 'frame', '
  *  the user (clarification), not a delivery, so it routes to the assistant
  *  chat window. */
 export const MUTATING_TOOLS = new Set([
+  'generate_images',
+  'create_icons',
   'create_note',
   'create_text',
   'create_math_block',
@@ -113,6 +117,10 @@ export async function executeAiTool(
     throw new Error('the canvas is in view mode: turn off view mode to let the AI edit');
   }
   switch (name) {
+    case 'image_generation':
+      return imageGeneration(deps, args);
+    case 'create_icons':
+      return createLibraryIcons(deps, args);
     case 'get_canvas':
       return getCanvas(deps);
     case 'get_selection':
@@ -166,9 +174,17 @@ function getCanvas(deps: AiExecutorDeps): ToolValue {
   const editor = deps.editor;
   const ctx = deps.context();
   const ids = [...editor.getCurrentPageShapeIds()];
+  const bounds = editor.getViewportPageBounds?.();
+  const viewport = bounds ? { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h } : null;
   // Pages mode: every outline reports the sheet it sits on.
   const pages = ctx.canvas_type === 'page' && ctx.page ? ctx.page : undefined;
-  return { shapes: outlineShapes(editor, ids, pages), canvas: { ...ctx } };
+  let activeSheet = null;
+  if (pages && viewport && pages.count > 0) {
+    const pitch = pages.height + pages.gap;
+    const index = clamp(Math.floor((viewport.y + viewport.h / 2) / pitch), 0, pages.count - 1);
+    activeSheet = { index, x: 0, y: index * pitch, w: pages.width, h: pages.height };
+  }
+  return { shapes: outlineShapes(editor, ids, pages), canvas: { ...ctx, viewport, active_sheet: activeSheet } };
 }
 
 /** Blob → raw base64 (no data: prefix; mime is reported separately). */
@@ -197,7 +213,7 @@ async function screenshot(editor: Editor, args: ToolArgs): Promise<ToolValue> {
     if (next) bounds.expand(next);
   }
   const target = Math.max(320, Math.min(2400, Number(args.max_width) || 1568));
-  const scale = Math.max(1, Math.min(2, target / Math.max(bounds.w, 1)));
+  const scale = Math.min(2, target / Math.max(bounds.w + 32, bounds.h + 32, 1));
 
   const image = await editor.toImage(ids, { format: 'png', background: true, scale, padding: 16 });
   if (!image.blob) throw new Error('screenshot export failed');
@@ -221,15 +237,14 @@ function getShape(editor: Editor, args: ToolArgs): ToolValue {
 // ghost glow: the canvas announces what is about to land
 // ---------------------------------------------------------------------------
 
-/** Two painted frames plus a short beat: the glow has to hit the screen and
- *  read as "forming here" before the real shapes replace it. Skips the rAF
- *  part where frames don't exist (hidden webviews, bare test environments) —
- *  the timer alone still gives the glow its moment. */
+// Preview dwell is opt-in and frame waits are bounded for hidden webviews.
 async function ghostDwell(): Promise<void> {
+  if (ghostConfig.dwellMs <= 0 || (typeof document !== 'undefined' && document.hidden)) return;
   if (typeof requestAnimationFrame === 'function') {
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 120);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(); }));
+    });
   }
   await new Promise<void>((resolve) => setTimeout(resolve, ghostConfig.dwellMs));
 }
@@ -667,7 +682,7 @@ async function createSvg(deps: AiExecutorDeps, args: ToolArgs): Promise<ToolValu
         type: 'svg-diagram',
         x: at.x,
         y: at.y,
-        props: { svg: prepared.svg, ratio: prepared.ratio, draft: svg.trim(), h },
+        props: { svg: prepared.svg, ratio: prepared.ratio, draft: svg.trim(), w, h },
       });
     });
   } finally {

@@ -8,7 +8,6 @@ import {
   ExtrasGroup,
   KeyboardShortcutsMenuItem,
   LanguageMenu,
-  MoveToPageMenu,
   ReorderMenuSubmenu,
   SelectAllMenuItem,
   ToggleDebugModeItem,
@@ -110,8 +109,8 @@ export function ConversionsMenuGroupWithPdf() {
 }
 
 /** The View mode row (Preferences submenu, right below Focus mode with the
- *  Ctrl+Alt+V shortcut — ⌥⌘V on mac): covers page chapters in the
- *  chrome-less reading mode. Self-hides outside page chapters. */
+ *  Ctrl+Alt+V shortcut — ⌥⌘V on mac): covers finite topics in the
+ *  chrome-less reading mode. Self-hides outside finite topics. */
 export function ViewModeMenuItem() {
   const enabled = useViewModeStore((s) => s.enabled);
   const on = useViewModeStore((s) => s.on);
@@ -129,7 +128,7 @@ export function ViewModeMenuItem() {
 }
 
 /** Byte-identical copy of tldraw's `PreferencesGroup` with the View mode row
- *  inserted directly below "Focus mode" (page chapters only). */
+ *  inserted directly below "Focus mode" (finite topics only). */
 export function PreferencesGroupWithViewMode() {
   return (
     <TldrawUiMenuGroup id="preferences">
@@ -194,11 +193,6 @@ export function OortContextMenuContentWithPdf() {
     () => editor.getCurrentToolId() === 'select',
     [editor],
   );
-  const isSinglePageMode = useValue(
-    'isSinglePageMode',
-    () => editor.options.maxPages <= 1,
-    [editor],
-  );
   if (!selectToolActive) return null;
   return (
     <>
@@ -206,7 +200,6 @@ export function OortContextMenuContentWithPdf() {
         <EditMenuSubmenu />
         <ArrangeMenuSubmenu />
         <ReorderMenuSubmenu />
-        {!isSinglePageMode && <MoveToPageMenu />}
       </TldrawUiMenuGroup>
       <ClipboardMenuGroup />
       <ConversionsMenuGroupWithPdf />

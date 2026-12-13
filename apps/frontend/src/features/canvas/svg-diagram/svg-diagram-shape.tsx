@@ -13,6 +13,7 @@ import {
   type TLResizeInfo,
 } from 'tldraw';
 import { Check, Image as ImageIcon, X } from 'lucide-react';
+import { formatSvgForEditing } from './format-svg';
 
 // ================= shape =================
 
@@ -25,7 +26,7 @@ export type SvgDiagramShape = TLBaseShape<
     svg: string;
     /** the SVG's aspect ratio (h/w) captured at apply time */
     ratio: number;
-    /** raw textarea content from the last apply, so re-editing is lossless */
+    /** editable source from the last apply; structural indentation is refreshed on open */
     draft: string;
   }
 >;
@@ -105,7 +106,7 @@ function SvgDiagramView({ shape }: { shape: SvgDiagramShape }) {
 
   useEffect(() => {
     if (!editing) return;
-    setDraft(savedDraft || svg);
+    setDraft(formatSvgForEditing(savedDraft || svg));
     setError(null);
     requestAnimationFrame(() => areaRef.current?.focus());
   }, [editing, savedDraft, svg]);

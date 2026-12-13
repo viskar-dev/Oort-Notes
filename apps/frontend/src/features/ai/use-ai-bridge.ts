@@ -14,6 +14,7 @@ import { useAiConfirmStore } from './confirm-store';
 import { useAiPolicyStore } from './policy-store';
 import { useAiBusyStore } from './busy-store';
 import { useViewModeStore } from '@/stores/view-mode-store';
+import { clearImageJobs } from './image-tools';
 
 /**
  * Give the renderer two frames to commit + remeasure after an executor ran,
@@ -43,6 +44,7 @@ async function renderSettle(): Promise<void> {
  */
 export function useAiBridge(
   chapterId: string,
+  topicId: string,
   getEditor: () => Editor | null,
   /** Chapter rendering context (pages-mode geometry) for the executors. */
   getContext?: () => {
@@ -64,7 +66,7 @@ export function useAiBridge(
     pages: () => pagesRef.current?.() ?? null,
     confirm: (title, detail) =>
       useAiConfirmStore.getState().requestConfirm(title, detail),
-    readOnly: () => useViewModeStore.getState().on,
+    readOnly: () => useViewModeStore.getState().on || !!getEditor()?.getIsReadonly(),
     // Live read: the settings page flips this between "ask"/"auto_confirm"
     // without a remount.
     destructivePolicy: () => useAiPolicyStore.getState().policy,
@@ -81,12 +83,15 @@ export function useAiBridge(
     if (!isTauri()) return;
     let disposed = false;
     let listeners: UnlistenFn[] = [];
+    let ownedEditor: Editor | null = null;
 
     const io: BridgeIo = {
       chapterId: () => chapterId,
+      topicId: () => topicId,
       runTool: (name, args, origin) => {
         const editor = getEditor();
         if (!editor) throw new Error('the canvas editor is not ready yet');
+        ownedEditor = editor;
         return executeAiTool({ ...depsRef.current, editor, origin }, name, args);
       },
       answer: async (id, ok, error, result) => {
@@ -102,7 +107,7 @@ export function useAiBridge(
     void (async () => {
       // Pin this canvas for the AI (backend treats an absent pointer as "no
       // canvas open"); a failure here must not break the canvas itself.
-      void aiSetActiveCanvas(chapterId).catch(() => undefined);
+      void aiSetActiveCanvas(chapterId, topicId).catch(() => undefined);
 
       // One-time registry/executor drift check.
       try {
@@ -137,6 +142,7 @@ export function useAiBridge(
 
     return () => {
       disposed = true;
+      if (ownedEditor) clearImageJobs(ownedEditor);
       const old = [...listeners];
       listeners = [];
       // The AI must not keep working on a closed canvas: clear the pointer.
@@ -149,5 +155,5 @@ export function useAiBridge(
         }
       }
     };
-  }, [chapterId, getEditor]);
+  }, [chapterId, topicId, getEditor]);
 }

@@ -17,6 +17,13 @@ function makeIo(overrides: Partial<BridgeIo> = {}): BridgeIo & {
 }
 
 describe('handleCanvasCall', () => {
+  it('answers read tools without waiting for post-mutation rendering', async () => {
+    const settle = vi.fn(async () => {});
+    const io = makeIo({ settle });
+    await handleCanvasCall(io, { id: 'read', name: 'get_canvas', args: {}, canvas_id: 'chapter-1', origin: 'assistant' });
+    expect(settle).not.toHaveBeenCalled();
+    expect(io.answers[0].ok).toBe(true);
+  });
   it('pinned calls run the executor and answer ok', async () => {
     const runTool = vi.fn(async () => ({ shapes: [] }));
     const io = makeIo({ runTool });

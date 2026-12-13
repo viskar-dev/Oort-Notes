@@ -3,15 +3,18 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import type { UiPreset } from '@/lib/ipc';
+import type { Editor } from 'tldraw';
+import { PageSizeControl } from './PageSizeControl';
+import type { PageSize } from '@/features/canvas/page-size';
 
 /** The canvas settings popover (opened from the top bar): page padding and
- *  content boundary for page chapters, the chapter's UI preset and the
+ *  content boundary for finite topics, the chapter's UI preset and the
  *  toolbar's idle behavior. It closes on outside clicks, excluding the top
  *  bar's settings button which toggles it itself. */
 export function CanvasSettingsCard({
   open,
   onClose,
-  isPageChapter,
+  isFiniteTopic,
   pagePadding,
   contentInset,
   onPaddingChange,
@@ -21,10 +24,15 @@ export function CanvasSettingsCard({
   onApplyPreset,
   autoHideToolbar,
   onAutoHideToolbarChange,
+  getEditor,
+  pageSize,
+  basePageSize,
+  resizingPage,
+  onPageSizeChange,
 }: {
   open: boolean;
   onClose: () => void;
-  isPageChapter: boolean;
+  isFiniteTopic: boolean;
   pagePadding: number;
   contentInset: number;
   onPaddingChange: (value: number) => void;
@@ -34,6 +42,11 @@ export function CanvasSettingsCard({
   onApplyPreset: (id: string) => void;
   autoHideToolbar: boolean;
   onAutoHideToolbarChange: (value: boolean) => void;
+  getEditor: () => Editor | null;
+  pageSize: PageSize;
+  basePageSize: PageSize;
+  resizingPage: boolean;
+  onPageSizeChange: (size: PageSize) => Promise<void>;
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
 
@@ -61,11 +74,12 @@ export function CanvasSettingsCard({
   return (
     <div
       ref={cardRef}
-      className="absolute right-4 top-2 z-30 w-64 rounded-xl border border-line bg-surface p-4 shadow-xl"
+      className="absolute right-4 top-2 z-30 max-h-[calc(100dvh-5rem)] w-64 overflow-x-hidden overflow-y-auto rounded-xl border border-line bg-surface p-4 shadow-xl"
     >
       <div className="mb-3 text-sm font-semibold">Settings</div>
-      {isPageChapter && (
+      {isFiniteTopic && (
         <>
+          <PageSizeControl getEditor={getEditor} size={pageSize} base={basePageSize} busy={resizingPage} onApply={onPageSizeChange} />
           <label className="mb-1.5 block text-[13px] font-medium text-muted-foreground">
             Page padding (px)
           </label>

@@ -19,6 +19,8 @@ export interface ShapeOutline {
   y: number;
   w?: number;
   h?: number;
+  // Axis-aligned world bounds, including parent transforms and rotation.
+  page_bounds?: { x: number; y: number; w: number; h: number };
   /** The visible label / content, if the shape has one. */
   text?: string;
   color?: string;
@@ -181,9 +183,15 @@ export function outlineShapes(
     const shape = editor.getShape(id);
     if (!shape) continue;
     const outline = outlineShape(editor, shape);
+    try {
+      const bounds = editor.getShapePageBounds(id);
+      if (bounds) outline.page_bounds = { x: round2(bounds.x), y: round2(bounds.y), w: round2(bounds.w), h: round2(bounds.h) };
+    } catch {
+      // Stale or unavailable bounds remain unknown, never invented.
+    }
     if (pages) {
       outline.sheet_index = Math.min(
-        Math.max(Math.floor(shape.y / pitch), 0),
+        Math.max(Math.floor((outline.page_bounds?.y ?? shape.y) / pitch), 0),
         Math.max(pages.count - 1, 0),
       );
     }

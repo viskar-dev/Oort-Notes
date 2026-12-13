@@ -73,6 +73,8 @@ export function PageFrameStack({
         return (
           <div
             key={i}
+            data-testid="page-sheet"
+            data-sheet-index={i}
             className="pointer-events-none absolute z-10 rounded-2xl border border-white/10"
             style={{
               left: top.x,
@@ -88,7 +90,7 @@ export function PageFrameStack({
           >
             {/* solid background on purpose: backdrop-blur re-filters the canvas
                 behind it on every camera frame (flicker + GPU cost) */}
-            <span className="absolute -top-7 right-2 rounded-md bg-surface px-2 py-0.5 text-xs font-medium text-muted-foreground">
+            <span className="absolute top-2 right-2 rounded-md bg-surface px-2 py-0.5 text-xs font-medium text-muted-foreground">
               {i + 1}
             </span>
           </div>

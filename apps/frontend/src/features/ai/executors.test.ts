@@ -66,7 +66,7 @@ describe('executeAiTool routing', () => {
       // Reads still work in view mode (get_canvas also reports the context).
       await expect(executeAiTool(deps(), 'get_canvas', {})).resolves.toEqual({
         shapes: [],
-        canvas: { canvas_type: 'infinite', page: null },
+        canvas: { canvas_type: 'infinite', page: null, viewport: null, active_sheet: null },
       });
     } finally {
       useViewModeStore.setState({ on: false });
@@ -141,6 +141,26 @@ describe('executeAiTool routing', () => {
     ).rejects.toThrow('type must be one of');
   });
 
+  it('bounds opt-in ghost frame waits when animation frames never arrive', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', vi.fn());
+    const previousDwell = ghostConfig.dwellMs;
+    ghostConfig.dwellMs = 1;
+    const editor = { ...makeEditor(), createShape: vi.fn() } as unknown as AiExecutorDeps['editor'];
+    try {
+      const pending = executeAiTool({ ...deps(), editor }, 'create_shapes', {
+        shapes: [{ type: 'geo', x: 0, y: 0, props: { w: 100, h: 100 } }],
+      });
+      await vi.advanceTimersByTimeAsync(125);
+      await pending;
+      expect(editor.createShape).toHaveBeenCalledTimes(1);
+    } finally {
+      ghostConfig.dwellMs = previousDwell;
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('create_diagram validates node ids', async () => {
     await expect(
       executeAiTool(deps(), 'create_diagram', { nodes: [{ id: '', label: 'x' }], edges: [] }),
@@ -195,6 +215,55 @@ describe('executeAiTool routing', () => {
     } as unknown as AiExecutorDeps['editor'];
     const value = await executeAiTool({ ...deps(), editor }, 'get_canvas', {});
     expect((value.shapes as Array<Record<string, unknown>>)[0].sheet_index).toBeUndefined();
+  });
+
+  it('reports the actual active sheet, custom dimensions and nested world bounds', async () => {
+    const editor = {
+      ...makeEditor(),
+      getCurrentPageShapeIds: () => new Set(['shape:nested']),
+      getViewportPageBounds: () => ({ x: -50, y: 1440, w: 1000, h: 500 }),
+      getShape: () => ({ id: 'shape:nested', type: 'text', x: 20, y: 30, parentId: 'shape:frame', props: {} }),
+      getShapeGeometry: () => ({ bounds: { w: 160, h: 40 } }),
+      getShapePageBounds: () => ({ x: 120, y: 1510, w: 160, h: 40 }),
+    } as unknown as AiExecutorDeps['editor'];
+    const context = () => ({ canvas_type: 'page', page: { width: 900, height: 1400, gap: 60, count: 3 } });
+    const result = await executeAiTool({ ...deps(), editor, context }, 'get_canvas', {});
+    expect(result.canvas).toMatchObject({
+      page: { width: 900, height: 1400, gap: 60, count: 3 },
+      active_sheet: { index: 1, x: 0, y: 1460, w: 900, h: 1400 },
+      viewport: { x: -50, y: 1440, w: 1000, h: 500 },
+    });
+    expect(result.shapes).toEqual([expect.objectContaining({
+      x: 20, y: 30, parentId: 'shape:frame', sheet_index: 1,
+      page_bounds: { x: 120, y: 1510, w: 160, h: 40 },
+    })]);
+  });
+
+  it.each([-1000, 10000])('clamps the active sheet to the existing stack at viewport y=%s', async y => {
+    const editor = {
+      ...makeEditor(), getViewportPageBounds: () => ({ x: 0, y, w: 500, h: 100 }),
+    } as unknown as AiExecutorDeps['editor'];
+    const context = () => ({ canvas_type: 'page', page: { width: 600, height: 800, gap: 20, count: 2 } });
+    const result = await executeAiTool({ ...deps(), editor, context }, 'get_canvas', {});
+    expect(result.canvas).toMatchObject({ active_sheet: { index: y < 0 ? 0 : 1, y: y < 0 ? 0 : 820 } });
+  });
+
+  it('does not invent an active sheet when viewport geometry is unavailable', async () => {
+    const result = await executeAiTool(deps(), 'get_canvas', {});
+    expect(result.canvas).toMatchObject({ viewport: null, active_sheet: null });
+  });
+
+  it('screenshots downsample using the longest side, including export padding', async () => {
+    const toImage = vi.fn(async () => ({ blob: new Blob(['png']), width: 204, height: 800 }));
+    const bounds = { w: 1000, h: 4000, clone() { return this; } };
+    const editor = {
+      ...makeEditor(),
+      getCurrentPageShapeIds: () => new Set(['shape:a']),
+      getShapePageBounds: () => bounds,
+      toImage,
+    } as unknown as AiExecutorDeps['editor'];
+    await executeAiTool({ ...deps(), editor }, 'get_screenshot', { max_width: 800 });
+    expect(toImage).toHaveBeenCalledWith(['shape:a'], expect.objectContaining({ scale: 800 / 4032 }));
   });
 
   it('update_shapes requires real shape ids', async () => {

@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useRef } from 'react';
 import {
   DefaultMainMenu,
-  DefaultPageMenu,
   DefaultZoomMenu,
   DefaultZoomMenuContent,
   TldrawUiMenuGroup,
@@ -17,23 +16,22 @@ import { ToolbarOverride } from '@/components/global/canvas/PresetToolbar';
 import type { FitMode } from '@/hooks/canvas/use-chapter-canvas';
 
 /** tldraw UI wiring for the canvas shell: the top-bar menu slots, the zoom
- *  readout slot (page chapters get "Fit page"/"Fit screen" entries; the
+ *  readout slot (finite topics get "Fit page"/"Fit screen" entries; the
  *  navigation-panel zoom menu itself is switched off so there is only one
  *  zoom control), the stable rich-text options and the components map. The
  *  components map must keep a stable identity: tldraw keys its editor on
  *  these props, so every entry below is module scope or ref-based. */
 export function useCanvasUi({
-  isPageChapter,
+  isFiniteTopic,
   applyFitMode,
 }: {
-  isPageChapter: boolean;
+  isFiniteTopic: boolean;
   applyFitMode: (mode: FitMode) => void;
 }) {
-  const pageMenuSlotRef = useRef<HTMLDivElement | null>(null);
   const mainMenuSlotRef = useRef<HTMLDivElement | null>(null);
 
   const ZoomMenu = useCallback(() => {
-    if (!isPageChapter) return <DefaultZoomMenu />;
+    if (!isFiniteTopic) return <DefaultZoomMenu />;
     return (
       <DefaultZoomMenu>
         <DefaultZoomMenuContent />
@@ -53,7 +51,7 @@ export function useCanvasUi({
         </TldrawUiMenuGroup>
       </DefaultZoomMenu>
     );
-  }, [isPageChapter, applyFitMode]);
+  }, [isFiniteTopic, applyFitMode]);
 
   // the zoom readout lives inside the toolbar pill (handed over through
   // ZoomSlotContext — see PresetToolbar)
@@ -68,18 +66,11 @@ export function useCanvasUi({
   const components = useMemo(
     () => ({
       MenuPanel: () => (
-        <>
-          <PortalSlot slotRef={mainMenuSlotRef}>
-            <DefaultMainMenu>
-              {/* stock content with the PDF row inside the stock
-                  "Export as" submenu (see ExportAsMenu) */}
-              <MainMenuContentWithPdf />
-            </DefaultMainMenu>
-          </PortalSlot>
-          <PortalSlot slotRef={pageMenuSlotRef}>
-            <DefaultPageMenu />
-          </PortalSlot>
-        </>
+        <PortalSlot slotRef={mainMenuSlotRef}>
+          <DefaultMainMenu>
+            <MainMenuContentWithPdf />
+          </DefaultMainMenu>
+        </PortalSlot>
       ),
       ContextMenu: StableContextMenu,
       StylePanel: null,
@@ -91,5 +82,5 @@ export function useCanvasUi({
     [],
   );
 
-  return { pageMenuSlotRef, mainMenuSlotRef, zoomSlot, textOptions, components };
+  return { mainMenuSlotRef, zoomSlot, textOptions, components };
 }

@@ -5,7 +5,7 @@ import { create } from 'zustand';
  *  ExportAsMenu) — tldraw's menu components mount inside the editor where no
  *  chapter props reach, so the export context travels through this store. */
 interface ExportStoreState {
-  /** nonzero only on page chapters that can export. */
+  /** nonzero only on finite topics that can export. */
   enabled: boolean;
   /** an export is in flight; the menu item disables against it. */
   busy: boolean;

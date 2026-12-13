@@ -3,7 +3,7 @@ import { create } from 'zustand';
 /** The page view mode now lives in the ⋮ menu's Preferences submenu (right
  *  below Focus mode, Ctrl+Alt+V). Like the export context, tldraw's menu
  *  components can't receive chapter props, so the capability travels
- *  through this store; `enabled` is nonzero only on page chapters. */
+ *  through this store; `enabled` is nonzero only on finite topics. */
 interface ViewModeStoreState {
   enabled: boolean;
   /** whether chrome-less view mode is currently active. */

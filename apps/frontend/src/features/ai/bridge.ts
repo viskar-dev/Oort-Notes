@@ -28,6 +28,8 @@ export type BridgeAnswer = (
 export interface BridgeIo {
   /** Where the calls belong: the chapter this shell renders. */
   chapterId: () => string;
+  /** When set, route calls to the exact topic inside the chapter. */
+  topicId?: () => string;
   /** Tool executors (executors.ts). */
   runTool: BridgeToolRunner;
   /** Answer over the Tauri command channel. */
@@ -58,7 +60,7 @@ function errorMessage(error: unknown): string {
  * canvas is worse than one that fails.
  */
 export async function handleCanvasCall(io: BridgeIo, call: AiCanvasCall): Promise<void> {
-  if (call.canvas_id !== io.chapterId()) {
+  if (call.canvas_id !== (io.topicId?.() ?? io.chapterId())) {
     await io.answer(call.id, false, 'the open canvas changed while the AI was working', null);
     return;
   }
@@ -67,7 +69,7 @@ export async function handleCanvasCall(io: BridgeIo, call: AiCanvasCall): Promis
     // The pill wraps the whole run: waiting-for-adjust vs. executing.
     busy?.begin();
     const result = await io.runTool(call.name, call.args ?? {}, call.origin ?? 'assistant');
-    if (io.settle) {
+    if (io.settle && !READ_TOOLS.has(call.name)) {
       try {
         await io.settle();
       } catch {
@@ -85,6 +87,8 @@ export async function handleCanvasCall(io: BridgeIo, call: AiCanvasCall): Promis
 /** Tool names executors.ts implements. Checked against the Rust registry at
  *  startup (below) so a registry/executor mismatch is loud. */
 export const EXECUTED_TOOLS = [
+  'image_generation',
+  'create_icons',
   'get_canvas',
   'get_selection',
   'get_shape',
@@ -105,6 +109,8 @@ export const EXECUTED_TOOLS = [
   'delete_shapes',
   'focus_viewport',
 ] as const;
+
+const READ_TOOLS = new Set(['get_canvas', 'get_selection', 'get_shape', 'get_snapshot', 'get_screenshot']);
 
 /** Names in the registry that have no executor here (must be empty).
  *  `get_snapshot` is internal plumbing yet still executed here for

@@ -24,8 +24,13 @@ import { canvasUiState } from '@/features/canvas/canvas-ui-state';
  */
 export const oortShortcutOverrides: TLUiOverrides = {
   actions(_editor, actions) {
+    // Native pages represent topics in storage. Topic navigation stays in
+    // the notebook screen, and finite sheets use the canvas pager.
+    const canvasActions = { ...actions };
+    delete canvasActions['change-page-prev'];
+    delete canvasActions['change-page-next'];
     return {
-      ...actions,
+      ...canvasActions,
       'oort-icon-finder': {
         id: 'oort-icon-finder',
         label: 'Icon finder',
