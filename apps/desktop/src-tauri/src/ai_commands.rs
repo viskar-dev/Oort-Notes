@@ -30,11 +30,13 @@ fn map(e: note_core::CoreError) -> String {
 #[tauri::command]
 pub async fn set_active_canvas(
     id: Option<String>,
+    topic_id: Option<String>,
     pool: State<'_, SqlitePool>,
 ) -> R<()> {
-    ai::config::set_active_canvas(&pool, id.as_deref())
-        .await
-        .map_err(map)
+    match (id.as_deref(), topic_id.as_deref()) {
+        (Some(chapter), Some(topic)) => ai::config::set_active_topic(&pool, chapter, topic).await,
+        (chapter, _) => ai::config::set_active_canvas(&pool, chapter).await,
+    }.map_err(map)
 }
 
 // ---------------------------------------------------------------------
@@ -163,6 +165,8 @@ pub async fn rotate_mcp_token(
 /// boundaries (an in-flight tool still finishes). Reset at every turn start.
 static TURN_CANCELLED: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn turn_cancelled() -> bool { TURN_CANCELLED.load(Ordering::SeqCst) }
+
 /// Press Stop: ask the running agent turn to end at its next boundary.
 /// Returns the flag's previous value (true ⇒ a request was already pending).
 #[tauri::command]
@@ -184,23 +188,27 @@ pub async fn ai_chat(
     app: tauri::AppHandle,
     pool: State<'_, SqlitePool>,
     bridge: State<'_, std::sync::Arc<DesktopBridge>>,
+    chatgpt: State<'_, std::sync::Arc<crate::chatgpt::ChatgptState>>,
 ) -> R<Vec<llm::AgentEvent>> {
     // No leftover Stop press may survive into a fresh turn.
     TURN_CANCELLED.store(false, Ordering::SeqCst);
-    let config = ai::config::load_config(&pool).await.map_err(map)?;
-    let api_key = tauri::async_runtime::spawn_blocking(ai::config::get_api_key)
-        .await
-        .unwrap_or_else(|e| Err(note_core::CoreError::Ai(format!("keychain task panicked: {e}"))))
-        .map_err(map)?
-        .ok_or_else(|| "no API key set — add one in AI settings first".to_string())?;
-
-    let client = llm::LlmClient::new(&config.base_url, &config.model, &api_key);
     let ctx = DispatchCtx {
         pool: &pool,
         bridge: Some(bridge.as_ref()),
         // The in-app assistant confirms destructive tools via the app's card.
         origin: CallOrigin::Assistant,
     };
+    let provider = ai::provider::load(&pool).await.map_err(map)?;
+    if provider.provider == ai::provider::AiProvider::Chatgpt {
+        return crate::chatgpt::chat(chatgpt.inner().clone(), &provider, &app, &ctx, &messages, &user_message, context.as_deref(), &TURN_CANCELLED).await;
+    }
+    let config = ai::config::load_config(&pool).await.map_err(map)?;
+    let api_key = tauri::async_runtime::spawn_blocking(ai::config::get_api_key)
+        .await
+        .unwrap_or_else(|e| Err(note_core::CoreError::Ai(format!("keychain task panicked: {e}"))))
+        .map_err(map)?
+        .ok_or_else(|| "no API key set — add one in AI settings first".to_string())?;
+    let client = llm::LlmClient::new(&config.base_url, &config.model, &api_key);
     let emitter = app.clone();
     ai::llm::run_agent_with_sink(
         &client,
