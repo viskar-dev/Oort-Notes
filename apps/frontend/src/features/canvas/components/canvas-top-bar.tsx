@@ -23,14 +23,9 @@ const isChromeEngaged = () =>
   document.querySelector('[data-radix-popper-content-wrapper]') !== null;
 
 interface CanvasTopBarProps {
-  chapterName: string;
-  /** Slot where tldraw's native page menu (topic dropdown) is portaled into. */
-  pageMenuSlotRef: RefObject<HTMLDivElement | null>;
+  topicName: string;
   /** Slot where tldraw's native main menu (⋮) is portaled into. */
   mainMenuSlotRef: RefObject<HTMLDivElement | null>;
-  /** Floating header strip (name / topic / ⋮) for page chapters only;
-   *  infinite canvases get a slim hover-only bar with Back + page menu + ⋮. */
-  strip?: boolean;
   onOpenSettings: () => void;
   /** Leave the canvas, back to the chapter list in its notebook. */
   onBack: () => void;
@@ -39,10 +34,8 @@ interface CanvasTopBarProps {
 }
 
 export function CanvasTopBar({
-  chapterName,
-  pageMenuSlotRef,
+  topicName,
   mainMenuSlotRef,
-  strip = true,
   onOpenSettings,
   onBack,
   onOpenAi,
@@ -96,7 +89,7 @@ export function CanvasTopBar({
 
   const backButton = (
     <button
-      title="Back to chapters"
+      title="Back to topics"
       data-testid="topbar.back"
       onClick={onBack}
       className="shrink-0 rounded-md p-2 text-muted-foreground transition-colors hover:bg-raised hover:text-foreground"
@@ -131,36 +124,6 @@ export function CanvasTopBar({
      pointer-events-none too, so the canvas gets every click. When revealed,
      the bar is the drag surface. data-tauri-drag-region is NOT inherited:
      every element that can receive the mousedown needs it. */
-  if (!strip) {
-    return (
-      <div
-        className="pointer-events-none absolute inset-x-0 top-0 z-40 h-8"
-        onFocusCapture={reveal}
-      >
-        <div data-tauri-drag-region className={`${barBase} ${visibilityClass}`}>
-          <div data-tauri-drag-region className="flex shrink-0 items-center gap-1.5">
-            {backButton}
-            {/* tldraw's native main menu (⋮) lands here on infinite canvases too */}
-            <div
-              ref={mainMenuSlotRef}
-              data-tauri-drag-region
-              className="flex shrink-0 items-center"
-            />
-            {/* tldraw's native page menu (topic list) lands here — infinite
-                canvases get the same page-management dropdown as page ones */}
-            <div
-              ref={pageMenuSlotRef}
-              data-tauri-drag-region
-              className="flex shrink-0 items-center"
-            />
-          </div>
-          <div data-tauri-drag-region className="h-full min-w-8 flex-1" />
-          {rightButtons}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div
       className="pointer-events-none absolute inset-x-0 top-0 z-40 h-8"
@@ -179,17 +142,8 @@ export function CanvasTopBar({
             data-tauri-drag-region
             className="hidden max-w-[40vw] truncate text-sm font-bold text-ink sm:inline"
           >
-            {chapterName}
+            {topicName}
           </span>
-          <span data-tauri-drag-region className="hidden text-faint sm:inline">
-            /
-          </span>
-          {/* tldraw's native page menu trigger (page list) lands here */}
-          <div
-            ref={pageMenuSlotRef}
-            data-tauri-drag-region
-            className="flex min-w-0 max-w-[30vw] items-center"
-          />
           {/* tldraw's native main menu trigger (⋮) lands here */}
           <div
             ref={mainMenuSlotRef}

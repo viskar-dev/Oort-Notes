@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "test": "vitest run",
+    "test:browser": "playwright test",
     "assets:sync": "node scripts/sync-tldraw-assets.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
@@ -62,6 +63,7 @@
   },
   "devDependencies": {
     "@babel/core": "^7.29.7",
+    "@playwright/test": "^1.66.1",
     "@rolldown/plugin-babel": "^0.2.3",
     "@tauri-apps/cli": "^2.0.0",
     "@types/babel__core": "^7.20.5",

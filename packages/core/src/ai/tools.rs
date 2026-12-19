@@ -50,6 +50,11 @@ fn schema<T: schemars::JsonSchema>() -> Value {
 /// Uniquely named tool definitions. Ordering here is the ordering models and
 /// MCP clients see.
 pub fn all_tools() -> Vec<ToolDef> {
+    static TOOLS: std::sync::OnceLock<Vec<ToolDef>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(build_tools).clone()
+}
+
+fn build_tools() -> Vec<ToolDef> {
     use params as a;
 
     macro_rules! def {
@@ -70,8 +75,28 @@ pub fn all_tools() -> Vec<ToolDef> {
 
     vec![
         def!(
+            "generate_images",
+            "Generate and insert 1–5 raster images through the user's separately configured image provider (paid API, not ChatGPT subscription). Read get_canvas first. Each entry needs prompt and measured x/y/width/height reserved inside the target sheet, without overlapping existing content. Shows animated canvas placeholders. Returns per-image ids/status, never image bytes. Use for illustrations/photos, not ordinary diagrams or icons. May incur charges; never automatically retry a failed/partial batch. Only the user can configure provider URLs, models and credentials in Settings → AI.",
+            a::GenerateImagesArgs, false, false, rust
+        ),
+        def!(
+            "image_generation",
+            "Internal: render image-generation placeholders and insert completed native image assets.",
+            a::SnapshotArgs, false, true, frontend
+        ),
+        def!(
+            "search_icons",
+            "Search the same Iconify library as the icon finder (Ctrl+Alt+I). Returns compact prefix:name identifiers, not SVG. Use these identifiers with create_icons; reuse one collection for visual consistency. Requires internet for uncached searches. limit defaults to 12, maximum 24.",
+            a::SearchIconsArgs, false, false, rust
+        ),
+        def!(
+            "create_icons",
+            "Insert 1–24 native library icons in one batch. Each entry needs icon (prefix:name from search_icons), measured x/y, and optional width (24–512, default 56). Reads the same cached, sanitized artwork as the icon finder; do not generate SVG for library icons. Returns ids and geometry without SVG. Inspect the canvas first and reserve space; explicit positions are honored exactly. Requires internet for uncached artwork.",
+            a::CreateIconsArgs, false, false, frontend
+        ),
+        def!(
             "get_canvas",
-            "Read the currently open canvas as a compact outline: every shape's id, type, text content, position and size. Code blocks include their language and code, math blocks their LaTeX, tables their markdown, cards their variant and text. Also reports pages-mode geometry (page size and sheet count), and in pages mode each shape's sheet_index — the page it sits on. Call this before any edit so you work with real shape ids and real positions.",
+            "Read the currently open canvas before creating or editing: existing shape ids, types, content, position and size; page_bounds gives world-coordinate bounds when available (x/y may be parent-local). canvas includes canvas_type, viewport, page width/height/gap/count, and active_sheet {index,x,y,w,h} or null when unknown. Pages-mode shapes include sheet_index. Use these measured bounds to preserve existing content and keep new blocks inside the intended sheet; get_shape retrieves full content when the outline is clipped.",
             a::GetCanvasArgs, false, false, frontend
         ),
         def!(
@@ -172,7 +197,7 @@ pub fn all_tools() -> Vec<ToolDef> {
         ),
         def!(
             "set_page_config",
-            "Change the sheet size of the open page-type canvas: page_width and page_height in px (200–20000 each; omit one to keep it). The open canvas picks the new size up when reopened; the reply says so. Fails on infinite/scroll canvases.",
+            "Change the sheet size of the open finite topic. Pass page_width and/or page_height in px (200–20000 each). The topic uses the new size when reopened.",
             a::SetPageConfigArgs, false, false, rust
         ),
         def!(
@@ -182,7 +207,7 @@ pub fn all_tools() -> Vec<ToolDef> {
         ),
         def!(
             "list_canvases",
-            "List the user's canvases (chapters) across notebooks: id, name, notebook id and name, canvas type and last edit time; page-type chapters also report their topic count and total page count. Use it to find which canvas the user is talking about. Results are newest-edit first; use offset and limit (default 50, at most 200) to page through instead of assuming one page holds everything.",
+            "List the user's chapters across notebooks, with their ids, notebook, last edit time, topic count and total sheet count. The canvas_type is mixed when topics use different layouts. Results are newest-edit first. Use offset and limit (default 50, maximum 200) to paginate.",
             a::ListCanvasesArgs, false, false, rust
         ),
         def!(

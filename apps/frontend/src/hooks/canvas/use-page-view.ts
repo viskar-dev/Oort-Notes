@@ -4,14 +4,13 @@ import { exportChapterToPdf } from '@/features/canvas/export-pdf';
 import { useExportStore } from '@/stores/export-store';
 import { useViewModeStore } from '@/stores/view-mode-store';
 import { SHEET_GAP, type FitMode } from '@/hooks/canvas/use-chapter-canvas';
-import type { Chapter, Topic } from '@/lib/ipc';
+import type { Topic } from '@/lib/ipc';
 import { errorText } from '@/lib/utils';
 import { toast } from 'sonner';
 
 interface PageViewParams {
-  chapter: Chapter;
-  isPageChapter: boolean;
-  activeTopic: Topic | null;
+  topic: Topic;
+  isFiniteTopic: boolean;
   /** index of the open sheet (used by the arrow-key navigation) */
   activePageIndex: number;
   activePageCount: number;
@@ -26,9 +25,8 @@ interface PageViewParams {
  *  debounced resize re-fit so sidebar toggles and window resizes keep the
  *  sheet centered. */
 export function usePageView({
-  chapter,
-  isPageChapter,
-  activeTopic,
+  topic,
+  isFiniteTopic,
   activePageIndex,
   activePageCount,
   getEditor,
@@ -45,27 +43,27 @@ export function usePageView({
   pageIndexRef.current = activePageIndex;
 
   const toggleViewMode = useCallback(() => {
-    if (!isPageChapter) return;
+    if (!isFiniteTopic) return;
     setViewMode((open) => !open);
-  }, [isPageChapter]);
+  }, [isFiniteTopic]);
 
   // the ⋮ menu's Preferences submenu reads view mode through its store
   // (menu components mount inside the editor without chapter props)
   const setViewModeContext = useViewModeStore((s) => s.setContext);
   useEffect(() => {
-    if (!isPageChapter) {
+    if (!isFiniteTopic) {
       setViewModeContext(null);
       return;
     }
     setViewModeContext({ on: viewMode, toggle: toggleViewMode });
     return () => setViewModeContext(null);
-  }, [setViewModeContext, isPageChapter, viewMode, toggleViewMode]);
+  }, [setViewModeContext, isFiniteTopic, viewMode, toggleViewMode]);
 
   // enter/exit view mode: readonly + page fit. Deliberately depends on
   // nothing but the mode: a re-run mid-view would toggle readonly and refit
   // the camera on every unrelated render (a flicker feedback loop)
   useEffect(() => {
-    if (!isPageChapter || !viewMode) return;
+    if (!isFiniteTopic || !viewMode) return;
     const editor = getEditor();
     if (!editor) return;
     editor.updateInstanceState({ isReadonly: true });
@@ -75,11 +73,11 @@ export function usePageView({
       applyFitMode('screen');
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isPageChapter, viewMode]);
+  }, [isFiniteTopic, viewMode]);
 
   // arrow keys flip between sheets; Esc exits
   useEffect(() => {
-    if (!isPageChapter || !viewMode) return;
+    if (!isFiniteTopic || !viewMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setViewMode(false);
@@ -101,26 +99,26 @@ export function usePageView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isPageChapter, viewMode, goToSheet]);
+  }, [isFiniteTopic, viewMode, goToSheet]);
 
   // PDF export: the open topic's sheet stack, one PDF page per sheet. The
   // ⋮ menu's and right-click menu's "Export as" → PDF rows go through here;
   // the result surfaces through the app toast.
   const handleExportPdf = useCallback(() => {
     const editor = getEditor();
-    if (!editor || !isPageChapter || !chapter.page_width || !chapter.page_height) return;
+    if (!editor || !isFiniteTopic || !topic.page_width || !topic.page_height) return;
     setExporting(true);
     exportChapterToPdf(editor, {
-      pageWidth: chapter.page_width,
-      pageHeight: chapter.page_height,
+      pageWidth: topic.page_width,
+      pageHeight: topic.page_height,
       sheetCount: Math.max(activePageCount, 1),
       gap: SHEET_GAP,
-      fileName: activeTopic ? activeTopic.name : chapter.name,
+      fileName: topic.name,
     })
       .then(() => toast.success('PDF exported', { description: `${Math.max(activePageCount, 1)} sheet(s)` }))
       .catch((e) => toast.error('PDF export failed', { description: errorText(e) }))
       .finally(() => setExporting(false));
-  }, [getEditor, isPageChapter, chapter.page_width, chapter.page_height, chapter.name, activePageCount, activeTopic]);
+  }, [getEditor, isFiniteTopic, topic.page_width, topic.page_height, topic.name, activePageCount]);
 
   // tldraw's menu components mount inside the editor with no chapter props,
   // so the export capability travels through the export store (the PDF rows
@@ -128,14 +126,14 @@ export function usePageView({
   const setExportContext = useExportStore((s) => s.setContext);
   const setStoreBusy = useExportStore((s) => s.setBusy);
   useEffect(() => {
-    const supported = isPageChapter && !!chapter.page_width && !!chapter.page_height;
+    const supported = isFiniteTopic && !!topic.page_width && !!topic.page_height;
     if (!supported) {
       setExportContext(null);
       return;
     }
     setExportContext({ enabled: true, run: handleExportPdf });
     return () => setExportContext(null);
-  }, [setExportContext, handleExportPdf, isPageChapter, chapter.page_width, chapter.page_height]);
+  }, [setExportContext, handleExportPdf, isFiniteTopic, topic.page_width, topic.page_height]);
   useEffect(() => setStoreBusy(exporting), [setStoreBusy, exporting]);
 
   // the sheet centers itself in whatever area it has: observe the canvas
@@ -143,7 +141,7 @@ export function usePageView({
   // trigger a re-fit (debounced past tldraw's own viewport update)
   const canvasAreaRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!isPageChapter) return;
+    if (!isFiniteTopic) return;
     const el = canvasAreaRef.current;
     if (!el) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -156,7 +154,7 @@ export function usePageView({
       ro.disconnect();
       clearTimeout(timer);
     };
-  }, [isPageChapter, refit]);
+  }, [isFiniteTopic, refit]);
 
   return { viewMode, toggleViewMode, exporting, handleExportPdf, canvasAreaRef };
 }

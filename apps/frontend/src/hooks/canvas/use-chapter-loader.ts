@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type Chapter, type Notebook } from '@/lib/ipc';
+import { api, type Chapter, type Notebook, type Topic } from '@/lib/ipc';
 import { normalizeConfig } from '@/lib/preset-config';
 import { useUiPresetStore } from '@/stores/ui-preset-store';
 import { errorText } from '@/lib/utils';
@@ -7,6 +7,7 @@ import { errorText } from '@/lib/utils';
 export interface ChapterLoad {
   notebook: Notebook;
   chapter: Chapter;
+  topics: Topic[];
 }
 
 /** Route loader for the canvas: the chapter and its notebook, plus the UI
@@ -24,9 +25,12 @@ export function useChapterLoader(chapterId: string | undefined) {
     (async () => {
       try {
         const chapter = await api.loadChapter(chapterId!);
-        const notebook = await api.loadNotebook(chapter.notebook_id);
+        const [notebook, topics] = await Promise.all([
+          api.loadNotebook(chapter.notebook_id),
+          api.listTopics(chapter.id),
+        ]);
         if (cancelled) return;
-        setLoaded({ notebook, chapter });
+        setLoaded({ notebook, chapter, topics });
         if (chapter.ui_preset_id) {
           const preset = await api.loadUiPreset(chapter.ui_preset_id);
           if (!cancelled) setPresetConfig(normalizeConfig(preset.config));

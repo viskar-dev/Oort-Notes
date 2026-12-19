@@ -10,6 +10,7 @@ import { timeAgo } from '@/lib/canvas';
 import { CanvasTypeIcon } from './CanvasTypeIcon';
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty';
 import type { Chapter, Topic } from '@/lib/ipc';
+import { exportOort } from '@/lib/oort-share';
 
 /** The right column of the notebook screen: the chapter's topic list. The
  *  header block (h-20) holds the chapter name + meta and the ghost "New
@@ -78,10 +79,6 @@ export function TopicsPanel({
           )}
           <div className="min-w-0">
             <div className="flex min-w-0 pl-2 items-center gap-1.5">
-              <div className="bg-canvas border rounded-full p-1 flex items-center justify-center">
-                <CanvasTypeIcon type={chapter.canvas_type} className='text-primary'  />
-
-              </div>
               <h2 className="truncate text-[16px] font-medium leading-snug tracking-[-0.01em] text-fg-1">
                 {chapter.name}
               </h2>
@@ -109,7 +106,7 @@ export function TopicsPanel({
               <EmptyHeader>
                 <EmptyTitle>{hasSearch ? 'No topics match' : 'No topics yet'}</EmptyTitle>
                 <EmptyDescription>
-                  {hasSearch ? 'Try a different search.' : 'Topics are the pages of this canvas.'}
+                  {hasSearch ? 'Try a different search.' : 'Create a topic and choose a finite or infinite canvas.'}
                 </EmptyDescription>
               </EmptyHeader>
               {!hasSearch && (
@@ -145,6 +142,7 @@ export function TopicsPanel({
               <span className="w-12 shrink-0 text-xs text-fg-3 tabular-nums">
                 {chapterIndex + 1}.{i + 1}
               </span>
+              <CanvasTypeIcon type={topic.canvas_type} />
               <span className="min-w-0 flex-1 truncate text-sm text-fg-1">{topic.name}</span>
               <span className="w-14 shrink-0 text-right text-xs text-fg-3 tabular-nums">
                 {timeAgo(topic.updated_at)}
@@ -177,6 +175,12 @@ export function TopicsPanel({
                       className="h-8 rounded-md hover:bg-white/[0.04] text-[13px]"
                     >
                       Rename
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => void exportOort('topic', topic)}
+                      className="h-8 rounded-md text-[13px]"
+                    >
+                      Export .oort
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       variant="destructive"

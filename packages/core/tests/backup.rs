@@ -132,6 +132,28 @@ async fn stamp_fixed_timestamps(pool: &SqlitePool, seed: &Seed) {
         .unwrap();
 }
 
+#[tokio::test]
+async fn archive_roundtrip_preserves_each_topic_layout() {
+    let pool = init_memory_pool().await.unwrap();
+    let data = seed(&pool).await;
+    let sketch = create_topic_with_layout(
+        &pool,
+        &new_id(),
+        &data.ch_page,
+        "Sketch",
+        TopicLayout { canvas_type: Some("infinite".into()), ..Default::default() },
+    ).await.unwrap();
+    set_topic_page_size(&pool, &data.t1, 600, 900).await.unwrap();
+    let (archive, _) = build_archive(&pool).await.unwrap();
+    let restored = init_memory_pool().await.unwrap();
+    restore_archive(&restored, &archive).await.unwrap();
+    let finite = load_topic(&restored, &data.t1).await.unwrap();
+    let infinite = load_topic(&restored, &sketch.id).await.unwrap();
+    assert_eq!((finite.canvas_type.as_str(), finite.page_width, finite.page_height), ("page", Some(600), Some(900)));
+    assert_eq!((infinite.canvas_type.as_str(), infinite.page_width, infinite.page_height), ("infinite", None, None));
+    assert_eq!(list_topic_pages(&restored, &data.t1).await.unwrap()[0].id, data.page1);
+}
+
 async fn exported_data(pool: &SqlitePool) -> Value {
     // rebuild the archive's data section via a restore-pool roundtrip helper:
     // build_archive gives us bytes, parse them back to a Value.

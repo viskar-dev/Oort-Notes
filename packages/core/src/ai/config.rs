@@ -132,6 +132,22 @@ pub async fn set_active_canvas(pool: &SqlitePool, chapter_id: Option<&str>) -> R
     repo::set_setting(pool, SETTING_ACTIVE_CANVAS, chapter_id.unwrap_or("")).await
 }
 
+#[derive(Serialize, Deserialize)]
+pub(super) struct TopicCanvasPin {
+    pub chapter_id: String,
+    pub topic_id: String,
+}
+
+/// Pin a topic in the same setting used by existing chapter-only clients.
+pub async fn set_active_topic(pool: &SqlitePool, chapter_id: &str, topic_id: &str) -> Result<(), CoreError> {
+    let topic = repo::load_topic(pool, topic_id).await?;
+    if topic.chapter_id != chapter_id {
+        return Err(CoreError::NotFound(format!("topic {topic_id} in chapter {chapter_id}")));
+    }
+    let pin = TopicCanvasPin { chapter_id: chapter_id.into(), topic_id: topic_id.into() };
+    repo::set_setting(pool, SETTING_ACTIVE_CANVAS, &serde_json::to_string(&pin)?).await
+}
+
 // ---------------------------------------------------------------------
 // MCP endpoint persistence (port + token survive app restarts)
 // ---------------------------------------------------------------------

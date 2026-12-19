@@ -17,6 +17,15 @@ export interface Notebook {
 export type NotebookFilter = 'all' | 'recent' | 'favorites' | 'archived';
 export type NotebookSort = 'edited' | 'opened' | 'name';
 
+export type ShareKind = 'notebook' | 'chapter' | 'topic';
+
+export interface ShareImportResult {
+  kind: ShareKind;
+  id: string;
+  notebook_id: string;
+  chapter_id: string | null;
+}
+
 export type CanvasType = 'infinite' | 'page' | 'scroll';
 
 export interface Chapter {
@@ -58,7 +67,15 @@ export interface CreateChapterOptions {
   background?: string;
 }
 
+export interface CreateTopicOptions {
+  canvas_type: 'infinite' | 'page';
+  page_preset_id?: string;
+}
+
 export interface Topic {
+  canvas_type: CanvasType;
+  page_width: number | null;
+  page_height: number | null;
   id: string;
   chapter_id: string;
   name: string;
@@ -170,7 +187,25 @@ export interface RestoreResult {
   topic_tags: number;
 }
 
+/** Preview images are self-contained raster data URLs, safe to persist with a canvas. */
+export interface BookmarkMetadata {
+  title: string;
+  description: string;
+  image: string;
+  favicon: string;
+}
+
+export interface ResizeTopicPagesInput {
+  width: number;
+  height: number;
+  expected_width: number;
+  expected_height: number;
+  snapshot: TopicSnapshot;
+}
+
 export interface Transport {
+  resizeTopicPages(id: string, input: ResizeTopicPagesInput): Promise<Topic>;
+  unfurlBookmark(url: string): Promise<BookmarkMetadata>;
   ping(): Promise<string>;
 
   listUiPresets(): Promise<UiPreset[]>;
@@ -194,6 +229,8 @@ export interface Transport {
   deleteNotebook(id: string): Promise<void>;
   exportNotebook(id: string): Promise<string>;
   importNotebook(archive: string, name?: string): Promise<Notebook>;
+  exportShare(kind: ShareKind, id: string): Promise<string>;
+  importShare(archive: string, destinationId?: string, name?: string): Promise<ShareImportResult>;
 
   listPagePresets(): Promise<PagePreset[]>;
   listChapters(notebookId: string): Promise<Chapter[]>;
@@ -210,7 +247,7 @@ export interface Transport {
 
   listTopics(chapterId: string): Promise<Topic[]>;
   loadTopic(id: string): Promise<Topic>;
-  createTopic(chapterId: string, name: string, id?: string): Promise<Topic>;
+  createTopic(chapterId: string, name: string, id?: string, layout?: CreateTopicOptions): Promise<Topic>;
   updateTopic(id: string, patch: TopicPatch): Promise<Topic>;
   deleteTopic(id: string): Promise<void>;
   listTopicPages(topicId: string): Promise<TopicPage[]>;

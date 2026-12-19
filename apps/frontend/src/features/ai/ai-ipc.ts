@@ -18,6 +18,9 @@ export interface AiAgentEvent {
   ok: boolean | null;
   /** Screenshot payload (raw base64 png); never serialized back as text. */
   image_base64: string | null;
+  call_id?: string;
+  state?: 'input-available' | 'output-available' | 'output-error';
+  input?: unknown;
 }
 
 /** One prior conversation message, mirroring `llm::HistoryMessage`. */
@@ -80,6 +83,12 @@ export function listenAiTurnEvents(
   return listen<AiAgentEvent>('ai:turn-event', (event) => handler(event.payload));
 }
 
+export interface AiTextDelta { response_id: string; delta: string; reset: boolean; reasoning?: boolean }
+
+export function listenAiTextDeltas(handler: (event: AiTextDelta) => void): Promise<UnlistenFn> {
+  return listen<AiTextDelta>('ai:text-delta', event => handler(event.payload));
+}
+
 /** Press Stop on a running turn: the backend flips a flag the agent loop
  *  honors between tool boundaries (an in-flight tool still finishes, so the
  *  invoke settles shortly after). Returns the flag's previous value. */
@@ -95,10 +104,10 @@ export function aiCancelTurn(): Promise<boolean> {
  *  server would end up with no canvas pointed at while one is open. The
  *  promise chain keeps IPC arrival order equal to call order. */
 let pinTail: Promise<void> = Promise.resolve();
-export function aiSetActiveCanvas(chapterId: string | null): Promise<void> {
+export function aiSetActiveCanvas(chapterId: string | null, topicId?: string): Promise<void> {
   const run = pinTail.then(
-    () => invoke<void>('set_active_canvas', { id: chapterId }),
-    () => invoke<void>('set_active_canvas', { id: chapterId }),
+    () => invoke<void>('set_active_canvas', { id: chapterId, topicId }),
+    () => invoke<void>('set_active_canvas', { id: chapterId, topicId }),
   );
   pinTail = run.then(
     () => undefined,

@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     routing::{get, patch, post},
     Json, Router,
@@ -11,6 +11,8 @@ use tower_http::cors::{Any, CorsLayer};
 
 pub mod google;
 pub mod icons;
+pub mod bookmarks;
+pub mod canvas_layout;
 
 pub type ApiResult<T> = Result<Json<T>, (StatusCode, String)>;
 
@@ -145,6 +147,38 @@ async fn import_notebook(
         .map_err(to_status)
 }
 
+#[derive(Deserialize)]
+struct ImportShareBody {
+    archive: String,
+    destination_id: Option<String>,
+    name: Option<String>,
+}
+
+async fn export_share(
+    State(pool): State<SqlitePool>,
+    Path((kind, id)): Path<(note_core::share::ShareKind, String)>,
+) -> ApiResult<String> {
+    note_core::share::build_share(&pool, kind, &id)
+        .await
+        .map(Json)
+        .map_err(to_status)
+}
+
+async fn import_share(
+    State(pool): State<SqlitePool>,
+    Json(body): Json<ImportShareBody>,
+) -> ApiResult<note_core::share::ShareImportResult> {
+    note_core::share::import_share(
+        &pool,
+        &body.archive,
+        body.destination_id.as_deref(),
+        body.name.as_deref(),
+    )
+    .await
+    .map(Json)
+    .map_err(to_status)
+}
+
 // ---------- Chapters ----------
 
 #[derive(Deserialize)]
@@ -259,6 +293,8 @@ struct CreateTopicBody {
     /// Client-supplied id: tldraw pages and topics share the same uuid
     /// (page record id = 'page:' + topic id). Generated when omitted.
     id: Option<String>,
+    #[serde(default)]
+    layout: repo::TopicLayout,
 }
 
 async fn list_topics(
@@ -275,7 +311,9 @@ async fn create_topic(
     State(pool): State<SqlitePool>,
     Json(b): Json<CreateTopicBody>,
 ) -> ApiResult<Topic> {
-    repo::create_topic(&pool, b.id.as_deref().unwrap_or(&repo::new_id()), &b.chapter_id, &b.name)
+    repo::create_topic_with_layout(
+        &pool, b.id.as_deref().unwrap_or(&repo::new_id()), &b.chapter_id, &b.name, b.layout,
+    )
         .await
         .map(Json)
         .map_err(to_status)
@@ -486,7 +524,15 @@ pub fn build_router(pool: SqlitePool) -> Router {
             get(|| async { Json(serde_json::json!({"message": "pong"})) }),
         )
         .route("/api/notebooks", get(list_notebooks).post(create_notebook))
-        .route("/api/notebooks/import", post(import_notebook))
+        .route(
+            "/api/notebooks/import",
+            post(import_notebook).layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
+        )
+        .route(
+            "/api/share/import",
+            post(import_share).layer(DefaultBodyLimit::max(128 * 1024 * 1024)),
+        )
+        .route("/api/share/{kind}/{id}", get(export_share))
         .route("/api/notebooks/{id}/export", get(export_notebook))
         .route("/api/notebooks/{id}/flags", patch(update_notebook_flags))
         .route(
@@ -523,6 +569,8 @@ pub fn build_router(pool: SqlitePool) -> Router {
         )
         .merge(google::routes())
         .merge(icons::routes())
+        .merge(bookmarks::routes())
+        .merge(canvas_layout::routes())
         .layer(cors)
         .with_state(pool)
 }

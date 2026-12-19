@@ -4,6 +4,48 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+#[derive(Debug, Clone, serde::Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageGenerationItem {
+    pub prompt: String,
+    pub x: f64,
+    pub y: f64,
+    /// Reserved canvas width, 64–2048; actual artwork is fitted without distortion.
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GenerateImagesArgs {
+    /// One to five images with distinct prompts and measured reserved canvas rectangles.
+    pub images: Vec<ImageGenerationItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SearchIconsArgs {
+    /// Short search terms, e.g. "home", "database", or "learning".
+    pub query: String,
+    /// Number of icon identifiers to return (default 12, maximum 24).
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct IconEntry {
+    /// Iconify identifier returned by search_icons, e.g. "lucide:house".
+    pub icon: String,
+    pub x: f64,
+    pub y: f64,
+    /// Width in canvas units (default 56, range 24–512); height follows the icon ratio.
+    pub width: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct CreateIconsArgs {
+    /// One to 24 icons with measured explicit canvas positions.
+    pub icons: Vec<IconEntry>,
+}
+
 /// Read the full canvas outline.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct GetCanvasArgs {}

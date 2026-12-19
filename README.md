@@ -57,6 +57,7 @@ A canvas notebook that thinks like an IDE and teaches like a tutor.
 **Backup and data**
 - Google Drive backup as one always-latest archive.
 - Import and export backup archives.
+- Share notebooks, chapters, and topics as `.oort` files; imports detect the type automatically and create copies with fresh IDs.
 - Local-first SQLite storage; data leaves your machine only if you connect Drive.
 
 ## Architecture
@@ -132,6 +133,10 @@ bunx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
 bun run --cwd apps/frontend test
 cargo test -p note-core
 ```
+
+## Sign in with ChatGPT
+
+The desktop AI settings support native ChatGPT browser sign-in, a fresh Open/Copy authorization link, protected credentials, account switching, automatic refresh, and streamed canvas assistance. No Codex CLI or external adapter is required. See [setup, security, limits, and sources](docs/ai-chatgpt-sign-in.md). The existing API-key provider remains available.
 
 ## Auto-update
 

@@ -166,6 +166,7 @@ export function ChaptersPage() {
             if (!open) dialogs.setCreatingTopic(false);
           }}
           onCreate={data.createTopic}
+          onImport={data.importTopic}
         />
       )}
 

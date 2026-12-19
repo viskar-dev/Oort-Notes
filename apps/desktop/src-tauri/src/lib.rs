@@ -5,7 +5,12 @@ use tauri::{Manager, State, WebviewWindow};
 mod ai_bridge;
 mod ai_commands;
 mod ai_mcp;
+mod chatgpt;
 mod icons;
+mod image_commands;
+mod bookmarks;
+mod canvas_layout;
+mod external_links;
 
 // Tauri's generate_handler! needs the command wrappers in this scope.
 use ai_commands::{
@@ -13,6 +18,12 @@ use ai_commands::{
     has_api_key, list_tool_names, rotate_mcp_token, set_active_canvas, set_ai_config, set_api_key,
 };
 use icons::{icon_search, icon_set_data};
+use image_commands::{get_image_settings, save_image_settings};
+use chatgpt::{
+    chatgpt_acknowledge_plan, chatgpt_begin_login, chatgpt_cancel_login, chatgpt_logout, chatgpt_models,
+    chatgpt_open_login, chatgpt_open_usage, chatgpt_select_account, chatgpt_status,
+    get_ai_provider, set_ai_provider,
+};
 
 type R<T> = Result<T, String>;
 
@@ -114,6 +125,29 @@ async fn write_oort_export(path: String, contents: String) -> R<()> {
 }
 
 #[tauri::command]
+async fn export_share(
+    kind: note_core::share::ShareKind,
+    id: String,
+    pool: State<'_, SqlitePool>,
+) -> R<String> {
+    note_core::share::build_share(&pool, kind, &id)
+        .await
+        .map_err(map)
+}
+
+#[tauri::command]
+async fn import_share(
+    archive: String,
+    destination_id: Option<String>,
+    name: Option<String>,
+    pool: State<'_, SqlitePool>,
+) -> R<note_core::share::ShareImportResult> {
+    note_core::share::import_share(&pool, &archive, destination_id.as_deref(), name.as_deref())
+        .await
+        .map_err(map)
+}
+
+#[tauri::command]
 async fn read_oort_import(path: String) -> R<String> {
     let metadata = std::fs::metadata(&path).map_err(|e| format!("Could not read {path}: {e}"))?;
     if metadata.len() > 64 * 1024 * 1024 {
@@ -202,9 +236,13 @@ async fn create_topic(
     chapter_id: String,
     name: String,
     id: Option<String>,
+    layout: Option<repo::TopicLayout>,
     pool: State<'_, SqlitePool>,
 ) -> R<Topic> {
-    repo::create_topic(&pool, id.as_deref().unwrap_or(&repo::new_id()), &chapter_id, &name)
+    repo::create_topic_with_layout(
+        &pool, id.as_deref().unwrap_or(&repo::new_id()), &chapter_id, &name,
+        layout.unwrap_or_default(),
+    )
         .await
         .map_err(map)
 }
@@ -363,7 +401,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// only true once the authorization code was exchanged AND the refresh token
 /// was stored — the tab must never claim success for a connection the app
 /// does not actually have.
-fn browser_tab_html(ok: bool) -> String {
+fn browser_tab_html(ok: bool, detail: Option<&str>) -> String {
     let (heading, body) = if ok {
         (
             "You're connected",
@@ -375,10 +413,18 @@ fn browser_tab_html(ok: bool) -> String {
             "Google Drive didn't connect. Close this tab, return to the app and try again.",
         )
     };
+    let detail = detail
+        .unwrap_or("")
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;");
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Oort Notes</title></head>\
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\"><title>Oort Notes</title></head>\
          <body style=\"font-family: sans-serif; text-align: center; padding-top: 4rem\">\
-         <h2>{heading}</h2><p>{body}</p>\
+         <h2>{heading}</h2><p>{body}</p><p style=\"max-width: 42rem; margin: 1rem auto\">{detail}</p>\
+         <script>history.replaceState(null, '', '/');</script>\
          </body></html>"
     )
 }
@@ -386,7 +432,7 @@ fn browser_tab_html(ok: bool) -> String {
 /// Writes one complete HTTP response to the loopback client and closes it.
 async fn write_browser_response(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
@@ -461,10 +507,14 @@ async fn wait_for_code(
 
         // consent denied / provider error: stop waiting instead of hanging
         // the app until the listener times out
-        if let Some(error) = denied {
-            tracing::warn!("google oauth returned an error: {error}");
-            write_browser_response(&mut stream, "400 Bad Request", &browser_tab_html(false)).await;
-            return Err(format!("google authorization failed: {error}"));
+        if state.as_deref() == Some(expected_state) && denied.is_some() {
+            let message = "Google authorization was denied or cancelled. Start Connect again and grant access to Google Drive.";
+            write_browser_response(
+                &mut stream,
+                "400 Bad Request",
+                &browser_tab_html(false, Some(message)),
+            ).await;
+            return Err(message.to_string());
         }
 
         if let (Some(c), Some(s)) = (code, state) {
@@ -473,7 +523,12 @@ async fn wait_for_code(
             }
         }
         // stray request (prefetch, wrong state) — answer it and keep listening
-        write_browser_response(&mut stream, "400 Bad Request", &browser_tab_html(false)).await;
+        let message = "This callback does not match the active sign-in. Return to Oort Notes and start Connect again.";
+        write_browser_response(
+            &mut stream,
+            "400 Bad Request",
+            &browser_tab_html(false, Some(message)),
+        ).await;
     }
 }
 
@@ -523,22 +578,12 @@ async fn google_get_config(pool: State<'_, SqlitePool>) -> R<GoogleConfigView> {
 #[tauri::command]
 async fn google_set_config(
     client_id: Option<String>,
-    // accepted for transport symmetry with the web shell but ignored:
-    // desktop uses a public "Desktop app" OAuth credential (PKCE proves the
-    // request), so no secret is required, prompted for, or stored
-    _client_secret: Option<String>,
+    client_secret: Option<String>,
     pool: State<'_, SqlitePool>,
 ) -> R<()> {
-    if let Some(id) = client_id {
-        let id = id.trim();
-        if id.is_empty() {
-            return Err("client id cannot be empty".to_string());
-        }
-        repo::set_setting(&pool, "google_client_id", id)
-            .await
-            .map_err(map)?;
-    }
-    Ok(())
+    GoogleConfig::save(&pool, client_id.as_deref(), client_secret.as_deref())
+        .await
+        .map_err(map)
 }
 
 /// Loads the stored auth for desktop: credentials from the database, the
@@ -598,23 +643,31 @@ async fn google_connect(pool: State<'_, SqlitePool>) -> R<GoogleStatusView> {
     let result = async {
         let tokens = google::exchange_code(&http, &config, &redirect_uri, &code, &pkce.verifier)
             .await
-            .map_err(map)?;
+            .map_err(|error| format!("Google token exchange failed: {error}"))?;
         let refresh_token = tokens
             .refresh_token
-            .ok_or_else(|| "google did not return a refresh token".to_string())?;
+            .filter(|token| !token.trim().is_empty())
+            .ok_or_else(|| "Google did not return a refresh token. Start Connect again and approve offline Drive access.".to_string())?;
         let email = google::fetch_userinfo_email(&http, &config, &tokens.access_token).await;
 
         // refresh token → OS keychain; identity → database (no secret there)
         let token_for_keyring = refresh_token.clone();
         tokio::task::spawn_blocking(move || {
-            backup::keyring_store::store_refresh_token(&token_for_keyring)
+            backup::keyring_store::store_refresh_token(&token_for_keyring)?;
+            let saved = backup::keyring_store::load_refresh_token()?;
+            if saved.as_deref() != Some(token_for_keyring.as_str()) {
+                return Err(note_core::CoreError::Internal(
+                    "OS credential storage verification failed".into(),
+                ));
+            }
+            Ok(())
         })
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(map)?;
+        .map_err(|_| "Could not finish saving the Google token to the OS credential store.".to_string())?
+        .map_err(|error| format!("Could not save the Google token to the OS credential store: {error}"))?;
         repo::save_google_account(&pool, email.as_deref(), None, google::SCOPES)
             .await
-            .map_err(map)?;
+            .map_err(|error| format!("Could not save the connected Google account to the local database: {error}"))?;
 
         Ok::<_, String>((email, refresh_token))
     }
@@ -622,7 +675,7 @@ async fn google_connect(pool: State<'_, SqlitePool>) -> R<GoogleStatusView> {
 
     match result {
         Ok((email, refresh_token)) => {
-            write_browser_response(&mut browser, "200 OK", &browser_tab_html(true)).await;
+            write_browser_response(&mut browser, "200 OK", &browser_tab_html(true, None)).await;
 
             // first backup in the background: the connect command returns as
             // soon as the account is stored, so the app flips to Connected
@@ -647,7 +700,7 @@ async fn google_connect(pool: State<'_, SqlitePool>) -> R<GoogleStatusView> {
             write_browser_response(
                 &mut browser,
                 "500 Internal Server Error",
-                &browser_tab_html(false),
+                &browser_tab_html(false, Some(&e)),
             )
             .await;
             Err(e)
@@ -806,6 +859,7 @@ pub fn run() {
     dotenvy::dotenv().ok();
 
     tauri::Builder::default()
+        .manage(std::sync::Arc::new(chatgpt::ChatgptState::default()))
         // window chrome: must register before any webview is created
         .plugin(tauri_plugin_decoration::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
@@ -860,6 +914,8 @@ pub fn run() {
             delete_notebook,
             export_notebook,
             import_notebook,
+            export_share,
+            import_share,
             write_oort_export,
             read_oort_import,
             create_chapter,
@@ -898,6 +954,19 @@ pub fn run() {
             import_backup,
             set_active_canvas,
             get_ai_config,
+            get_image_settings,
+            save_image_settings,
+            get_ai_provider,
+            set_ai_provider,
+            chatgpt_status,
+            chatgpt_begin_login,
+            chatgpt_cancel_login,
+            chatgpt_open_login,
+            chatgpt_select_account,
+            chatgpt_logout,
+            chatgpt_models,
+            chatgpt_acknowledge_plan,
+            chatgpt_open_usage,
             set_ai_config,
             set_api_key,
             has_api_key,
@@ -910,6 +979,9 @@ pub fn run() {
             canvas_result,
             icon_search,
             icon_set_data,
+            bookmarks::bookmark_unfurl,
+            canvas_layout::resize_topic_pages,
+            external_links::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

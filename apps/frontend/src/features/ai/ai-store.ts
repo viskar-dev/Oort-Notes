@@ -1,6 +1,6 @@
 import { toast } from 'sonner';
 import { create } from 'zustand';
-import { aiCancelTurn, aiChat, listenAiTurnEvents, type AiAgentEvent, type AiHistoryMessage } from './ai-ipc';
+import { aiCancelTurn, aiChat, listenAiTextDeltas, listenAiTurnEvents, type AiAgentEvent, type AiHistoryMessage } from './ai-ipc';
 import { useAiGhostStore } from './ghost-store';
 import { isTransientAiError, AI_TURN_RETRY_DELAYS_MS } from './turn-retry';
 import { useViewModeStore } from '@/stores/view-mode-store';
@@ -22,10 +22,11 @@ interface AiState {
   events: ConversationEvent[];
   /** A turn is being awaited (send button spins, input disabled). */
   busy: boolean;
-  /** Last turn failure. Never rendered as a card — the store toasts it;
-   *  kept in state for logic that must know a turn failed (the canvas
-   *  prompt's open-on-question decision). */
+  /** Last turn failure, shown inline in chat or toasted when chat is closed. */
   error: string | null;
+  streamingText: string;
+  streamingReasoning: string;
+  streamingResponseId: string | null;
 
   /** Press Stop while a turn runs — including while it is quietly retrying
    *  a transient failure (see `send`): prevents the pending retry from
@@ -58,15 +59,14 @@ function historyOf(events: ConversationEvent[]): AiHistoryMessage[] {
     .map((event) => ({ role: event.kind === 'user' ? 'user' : 'assistant', content: event.text }));
 }
 
-/** Replace the streamed tail of a running turn with the authoritative
- *  result. The stream and the final list carry the same events by
- *  construction (collector pushes to both), so settling is an exact N-event
- *  window swap — and heals any formatting drift between the two channels. */
+// Replace only events after the latest user prompt; streamed events may be missing.
 export function settleTurn(
   events: ConversationEvent[],
   agentEvents: AiAgentEvent[],
 ): ConversationEvent[] {
-  const head = events.slice(0, Math.max(0, events.length - agentEvents.length));
+  let boundary = events.length;
+  while (boundary > 0 && events[boundary - 1].kind !== 'user') boundary -= 1;
+  const head = events.slice(0, boundary);
   return [...head, ...agentEvents.map((event) => ({ kind: 'agent' as const, ...event }))];
 }
 
@@ -85,6 +85,9 @@ export const useAiStore = create<AiState>((set, get) => ({
   events: [],
   busy: false,
   error: null,
+  streamingText: '',
+  streamingReasoning: '',
+  streamingResponseId: null,
   stopRequested: false,
 
   requestStop: () => {
@@ -100,15 +103,28 @@ export const useAiStore = create<AiState>((set, get) => ({
     const text = userMessage.trim();
     if (text.length === 0) return turnChain;
     const turn = async () => {
-      set({ busy: true, error: null, stopRequested: false });
+      set({ busy: true, error: null, stopRequested: false, streamingText: '', streamingReasoning: '', streamingResponseId: null });
       const withPrompt: ConversationEvent[] = [...get().events, { kind: 'user', text }];
       set({ events: withPrompt });
       // Subscribe BEFORE the invoke: event delivery races the final list.
-      const unlisten = await listenAiTurnEvents((event) => {
-        if (!get().busy) return; // a late straggler after teardown
-        set({ events: [...get().events, { kind: 'agent' as const, ...event }] });
-      });
+      let unlisten = () => {};
+      let unlistenText = () => {};
+      let acceptingEvents = true;
       try {
+        unlisten = await listenAiTurnEvents((event) => {
+          if (!acceptingEvents || !get().busy) return;
+          set({ events: [...get().events, { kind: 'agent' as const, ...event }],
+            streamingText: event.role === 'assistant' ? '' : get().streamingText,
+            streamingReasoning: event.role === 'reasoning' ? '' : get().streamingReasoning });
+        });
+        unlistenText = await listenAiTextDeltas(event => {
+          if (!acceptingEvents || !get().busy) return;
+          if (event.reset) set({ streamingResponseId: event.response_id, streamingText: '', streamingReasoning: '' });
+          else if (get().streamingResponseId === event.response_id) {
+            if (event.reasoning) set({ streamingReasoning: get().streamingReasoning + event.delta });
+            else set({ streamingText: get().streamingText + event.delta });
+          }
+        });
         // Quiet internal retries: a transient model-provider failure never
         // reaches the user — the turn simply attempts again behind the
         // same "working…" shimmer (busy stays true, no error card). Budget:
@@ -129,7 +145,10 @@ export const useAiStore = create<AiState>((set, get) => ({
             // settling — a straggler payload that arrives between the
             // invoke resolving and this point must not append after the
             // authoritative replace and duplicate the tail.
-            unlisten();
+            acceptingEvents = false;
+            for (const stop of [unlisten, unlistenText]) {
+              try { stop(); } catch { /* A teardown error must not lose a completed turn. */ }
+            }
             set({ events: settleTurn(get().events, agentEvents) });
             return;
           } catch (error) {
@@ -155,19 +174,14 @@ export const useAiStore = create<AiState>((set, get) => ({
         // transcript — the turn's work is never thrown away.
         const message = error instanceof Error ? error.message : String(error);
         set({ error: message });
-        // The failure surfaces as a toast, deliberately out of the
-        // canvas/panel UI: no inline error card anywhere. Renderers that
-        // need the error in state (the canvas prompt's open-on-question
-        // logic) still read `error` from the store.
-        toast.error('AI request failed', { description: message });
+        if (!get().open) toast.error('AI request failed', { description: message });
       } finally {
-        try {
-          unlisten();
-        } catch {
-          // Double-unlisten is harmless.
+        acceptingEvents = false;
+        for (const stop of [unlisten, unlistenText]) {
+          try { stop(); } catch { /* Teardown is independently best-effort. */ }
         }
-        useAiGhostStore.getState().clear();
-        set({ busy: false });
+        useAiGhostStore.getState().clearTransient();
+        set({ busy: false, streamingText: '', streamingReasoning: '', streamingResponseId: null });
       }
     };
     // Sequential turns: a request typed into the canvas prompt while a turn
@@ -176,7 +190,7 @@ export const useAiStore = create<AiState>((set, get) => ({
     return turnChain;
   },
 
-  clear: () => set({ events: [], error: null }),
+  clear: () => set({ events: [], error: null, streamingText: '', streamingReasoning: '', streamingResponseId: null }),
 }));
 
 /** Model-facing read-only check at call time (the top bar button closes the

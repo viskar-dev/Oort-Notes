@@ -15,9 +15,7 @@ const SECTIONS: { id: SettingsSection; label: string; to: string; icon: LucideIc
 
 /** Sections available for this build: AI lives in the desktop app only. */
 function visibleSections(): typeof SECTIONS {
-  return SECTIONS.filter(
-    (section) => section.id !== 'ai' || isTauri(),
-  );
+  return SECTIONS.filter((section) => section.id !== 'ai' || isTauri());
 }
 
 /**
@@ -36,16 +34,19 @@ export function SettingsLayout({
   const crumbs =
     section === 'presets'
       ? [{ label: 'Settings' }]
-      : [{ label: 'Settings', to: '/settings' }, { label: current.label }];  return (
+      : [{ label: 'Settings', to: '/settings' }, { label: current.label }];
+  return (
     <WorkspaceLayout crumbs={crumbs} flat container={HOME_CONTAINER}>
-      <div className={`${HOME_CONTAINER} flex flex-1 items-start gap-12 pb-16 pt-10 `}>
-        <aside className="w-48 shrink-0" aria-label="Settings">
+      <div
+        className={`${HOME_CONTAINER} flex flex-1 flex-col items-start gap-6 pb-16 pt-8 md:flex-row md:gap-10 md:pt-10`}
+      >
+        <aside className="w-full shrink-0 md:w-44" aria-label="Settings">
           <div className="mb-2 px-3 text-xs font-medium tracking-widest text-muted-foreground">
             SETTINGS
           </div>
           {/* 32px rows, 13px text, 2px gaps, no border/accent bar — active
               gets a faint fill with the accent on the icon only */}
-          <nav className="flex flex-col gap-[2px]">
+          <nav className="flex flex-wrap gap-1 md:flex-col md:gap-[2px]">
             {visibleSections().map(({ id, label, to, icon: Icon }) => (
               <Link
                 key={id}
@@ -67,7 +68,7 @@ export function SettingsLayout({
           </nav>
         </aside>
 
-        <main className="min-w-0 flex-1">{children}</main>
+        <main className="w-full min-w-0 flex-1">{children}</main>
       </div>
     </WorkspaceLayout>
   );

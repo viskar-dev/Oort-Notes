@@ -121,6 +121,18 @@ fn registry_names_are_unique() {
 }
 
 #[test]
+fn icon_tools_are_public_and_typed() {
+    let search = tools::tool_def("search_icons").unwrap();
+    let create = tools::tool_def("create_icons").unwrap();
+    assert_eq!(search.target, tools::Target::Rust);
+    assert_eq!(create.target, tools::Target::Frontend);
+    assert!(!search.internal && !create.internal);
+    assert!(search.parameters["properties"]["query"].is_object());
+    assert!(create.parameters["properties"]["icons"].is_object());
+    assert!(tools::frontend_tool_names().contains(&"create_icons"));
+}
+
+#[test]
 fn internal_tools_never_reach_public_surfaces() {
     let public = tools::public_tools();
     assert!(!public.is_empty());
@@ -398,6 +410,31 @@ async fn frontend_tools_route_to_open_canvas() {
         CallOrigin::Assistant,
         "the caller origin reaches the webview"
     );
+}
+
+#[tokio::test]
+async fn mcp_icon_creation_routes_through_the_shared_bridge() {
+    let (pool, _, chapter) = seed().await;
+    config::set_active_canvas(&pool, Some(&chapter.id)).await.unwrap();
+    let bridge = FakeBridge::new(json!({ "created": [] }));
+    let ctx = DispatchCtx { pool: &pool, bridge: Some(&bridge), origin: CallOrigin::Mcp };
+    let args = json!({ "icons": [{ "icon": "lucide:house", "x": 40, "y": 80 }] });
+    dispatch(&ctx, "create_icons", args.clone()).await.unwrap();
+    let call = bridge.single_call();
+    assert_eq!(call.name, "create_icons");
+    assert_eq!(call.args, args);
+    assert_eq!(call.origin, CallOrigin::Mcp);
+    assert_eq!(call.canvas_id, chapter.id);
+}
+
+#[tokio::test]
+async fn icon_search_rejects_invalid_queries_without_network_or_canvas() {
+    let (pool, _, _) = seed().await;
+    let ctx = DispatchCtx { pool: &pool, bridge: None, origin: CallOrigin::Assistant };
+    for query in [" ".to_string(), "x".repeat(201)] {
+        let error = dispatch(&ctx, "search_icons", json!({ "query": query })).await.unwrap_err();
+        assert!(error.to_string().contains("1–200"));
+    }
 }
 
 #[tokio::test]

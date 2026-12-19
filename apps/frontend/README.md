@@ -1,5 +1,19 @@
 # React + TypeScript + Vite
 
+## Canvas regression tests
+
+- `bun run test`: fast unit tests.
+- `bun run test:browser`: Playwright tests using the real tldraw editor,
+  store, and rendered canvas. Covers SVG edit formatting, saved-preview
+  repair/card resizing, and bookmark link navigation.
+
+Browser tests start an isolated Vite server on port 1422 (without HMR), so they
+do not reload or interfere with the desktop app's development server on 1420.
+Windows uses installed Microsoft Edge; on other platforms first run
+`bunx playwright install chromium`. Tests use isolated, non-persisted editors
+and mock the native browser-opening boundary rather than launching websites
+in your personal browser.
+
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
 Currently, two official plugins are available:

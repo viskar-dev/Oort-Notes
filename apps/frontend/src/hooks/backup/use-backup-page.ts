@@ -124,6 +124,7 @@ export function useBackupPage() {
   }, [searchParams, setSearchParams]);
 
   const handleConnect = async () => {
+    setError(null);
     setBusy('connect');
     let finished = false;
     let poll: ReturnType<typeof setInterval> | undefined;
@@ -174,7 +175,9 @@ export function useBackupPage() {
       if (finished) return;
       finished = true;
       stopWaiting();
-      toast.error('Google Drive connection failed', { description: errorText(e) });
+      const message = errorText(e);
+      setError(message);
+      toast.error('Google Drive connection failed', { description: message });
     } finally {
       finished = true;
       stopWaiting();

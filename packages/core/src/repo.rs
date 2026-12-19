@@ -60,7 +60,10 @@ type ChapterRow = (
     Option<String>, // ui_preset_id
     i64,            // topics_count
 );
-type TopicRow = (String, String, String, i32, i64, Option<i64>, i64, i64);
+type TopicRow = (String, String, String, i32, i64, Option<i64>, i64, i64, String, Option<i64>, Option<i64>);
+
+const TOPIC_COLUMNS: &str = "t.id, t.chapter_id, t.name, t.position, t.is_pinned,
+    t.last_opened_at, t.created_at, t.last_edited_at, t.canvas_type, t.page_width, t.page_height";
 type TopicPageRow = (String, String, String, i32, i64, i64);
 type CanvasRow = (
     String,
@@ -134,6 +137,9 @@ fn topic_from(r: TopicRow) -> Topic {
         last_opened_at: r.5,
         created_at: r.6,
         updated_at: r.7,
+        canvas_type: r.8,
+        page_width: r.9,
+        page_height: r.10,
     }
 }
 
@@ -568,8 +574,44 @@ pub async fn create_topic(
     chapter_id: &str,
     name: &str,
 ) -> Result<Topic, CoreError> {
+    create_topic_with_layout(pool, id, chapter_id, name, TopicLayout::default()).await
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct TopicLayout {
+    pub canvas_type: Option<String>,
+    pub page_preset_id: Option<String>,
+    pub page_width: Option<i64>,
+    pub page_height: Option<i64>,
+}
+
+pub async fn create_topic_with_layout(
+    pool: &SqlitePool,
+    id: &str,
+    chapter_id: &str,
+    name: &str,
+    layout: TopicLayout,
+) -> Result<Topic, CoreError> {
+    let canvas_type = layout.canvas_type.as_deref();
+    let preset = layout.page_preset_id.as_deref();
+    let (width, height) = match canvas_type {
+        Some("page") => match (layout.page_width, layout.page_height, preset) {
+            (Some(width), Some(height), _) => (Some(width), Some(height)),
+            (None, None, Some(preset)) => {
+                let (width, height) = load_preset_size(pool, preset).await?
+                    .ok_or_else(|| CoreError::NotFound(format!("page preset {preset}")))?;
+                (Some(width), Some(height))
+            }
+            (None, None, None) => (Some(800), Some(1100)),
+            _ => return Err(CoreError::Internal("finite topics require both sheet dimensions".into())),
+        },
+        None | Some("infinite" | "scroll") if preset.is_none()
+            && layout.page_width.is_none() && layout.page_height.is_none() => (None, None),
+        _ => return Err(CoreError::Internal("invalid topic canvas type or sheet settings".into())),
+    };
     sqlx::query(
-        "INSERT INTO topics (id, chapter_id, name) VALUES (?, ?, ?)
+        "INSERT INTO topics (id, chapter_id, name, canvas_type, page_preset_id, page_width, page_height)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
              deleted_at = NULL,
              name = excluded.name,
@@ -578,6 +620,10 @@ pub async fn create_topic(
     .bind(id)
     .bind(chapter_id)
     .bind(name)
+    .bind(canvas_type)
+    .bind(preset)
+    .bind(width)
+    .bind(height)
     .execute(pool)
     .await?;
 
@@ -585,10 +631,9 @@ pub async fn create_topic(
 }
 
 pub async fn load_topic(pool: &SqlitePool, id: &str) -> Result<Topic, CoreError> {
-    let r = sqlx::query_as::<_, TopicRow>(
-        "SELECT id, chapter_id, name, position, is_pinned, last_opened_at, created_at, updated_at
-         FROM topics WHERE id = ? AND deleted_at IS NULL",
-    )
+    let r = sqlx::query_as::<_, TopicRow>(&format!(
+        "SELECT {TOPIC_COLUMNS} FROM v_topics t WHERE t.id = ?"
+    ))
     .bind(id)
     .fetch_optional(pool)
     .await?
@@ -598,16 +643,35 @@ pub async fn load_topic(pool: &SqlitePool, id: &str) -> Result<Topic, CoreError>
 }
 
 pub async fn list_topics(pool: &SqlitePool, chapter_id: &str) -> Result<Vec<Topic>, CoreError> {
-    let rows = sqlx::query_as::<_, TopicRow>(
-        "SELECT id, chapter_id, name, position, is_pinned, last_opened_at, created_at, updated_at
-         FROM topics WHERE chapter_id = ? AND deleted_at IS NULL
-         ORDER BY position, created_at",
-    )
+    let rows = sqlx::query_as::<_, TopicRow>(&format!(
+        "SELECT {TOPIC_COLUMNS} FROM v_topics t WHERE t.chapter_id = ?
+         ORDER BY t.position, t.created_at, t.id"
+    ))
     .bind(chapter_id)
     .fetch_all(pool)
     .await?;
 
     Ok(rows.into_iter().map(topic_from).collect())
+}
+
+pub async fn set_topic_page_size(pool: &SqlitePool, id: &str, width: i64, height: i64) -> Result<(), CoreError> {
+    if load_topic(pool, id).await?.canvas_type != "page" {
+        return Err(CoreError::Internal("only finite topics have a sheet size".into()));
+    }
+    let result = sqlx::query(
+        "UPDATE topics SET canvas_type = 'page', page_width = ?, page_height = ?, updated_at = ?
+         WHERE id = ? AND deleted_at IS NULL",
+    )
+    .bind(width)
+    .bind(height)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(CoreError::NotFound(format!("topic {id}")));
+    }
+    Ok(())
 }
 
 pub async fn soft_delete_topic(pool: &SqlitePool, id: &str) -> Result<(), CoreError> {
@@ -658,7 +722,7 @@ pub async fn update_topic(
 }
 
 // =========================
-// Topic pages (multi-page topics in 'page' chapters)
+// Topic pages (sheets in finite topics)
 // =========================
 
 fn topic_page_from(r: TopicPageRow) -> TopicPage {

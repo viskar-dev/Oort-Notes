@@ -17,6 +17,8 @@ import { SvgDiagramUtil } from '@/features/canvas/svg-diagram/svg-diagram-shape'
 import { MathBlockUtil } from '@/features/canvas/math-extension/math-block-shape';
 import { pasteTextWithMath } from '@/features/canvas/math-extension';
 import { registerTablePaste, TableUtil } from '@/features/canvas/table-shape';
+import { registerBookmarkAssets } from '@/features/canvas/bookmarks/bookmark-assets';
+import { registerBookmarkLinks } from '@/features/canvas/bookmarks/bookmark-links';
 import { attachEditReveal } from '@/features/canvas/rich-text-setup';
 import { CalloutCardUtil } from '@/features/canvas/card';
 import { createIconShapeAt, IconUtil } from '@/features/canvas/icon-shape';
@@ -42,12 +44,15 @@ import { useCanvasUi } from '@/hooks/canvas/use-canvas-ui';
 import { oortShortcutOverrides } from '@/features/canvas/app-shortcut-overrides';
 import { canvasUiState } from '@/features/canvas/canvas-ui-state';
 import { appCombo } from '@/lib/platform';
-import type { Chapter, Notebook } from '@/lib/ipc';
+import type { Chapter, Notebook, Topic } from '@/lib/ipc';
 import { isTauri } from '@tauri-apps/api/core';
+import { toast } from 'sonner';
+import { useAiBusyStore } from '@/features/ai/busy-store';
+import { useAiGhostStore } from '@/features/ai/ghost-store';
 
 /** The mounted canvas: top bar, tldraw editor and its slots. Pure composition
  *  — data and behavior come from hooks/features. */
-export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter: Chapter }) {
+export function CanvasShell({ notebook, chapter, topic, topics }: { notebook: Notebook; chapter: Chapter; topic: Topic; topics: Topic[] }) {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -79,29 +84,33 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
   // that caused a react-router re-render every 300ms mid-scroll.
   const deeplink: CanvasDeeplink = useMemo(
     () => ({
-      initialTopicId: searchParams.get('topic'),
       initialViewport: searchParams.get('v'),
     }),
     [searchParams],
   );
 
   const {
-    topics,
-    activeTopicId,
     activePages,
     activePageIndex,
     error,
     handleMount,
     applyFitMode,
+    resizePages,
+    resizingPage,
+    pageSize,
+    basePageSize,
     refit,
     goToSheet,
     addSheet,
     aiPages,
     getEditor,
-  } = useChapterCanvas(chapter, paddingRef, deeplink, insetRef);
+  } = useChapterCanvas(topic, topics, paddingRef, deeplink, insetRef);
 
-  const isPageChapter = chapter.canvas_type === 'page';
-  const activeTopic = topics.find((t) => t.id === activeTopicId) ?? null;
+  const isFiniteTopic = topic.canvas_type === 'page';
+  const canvasTopic = useMemo(() => isFiniteTopic ? { ...topic, page_width: pageSize.width, page_height: pageSize.height } : topic, [topic, isFiniteTopic, pageSize]);
+  const aiWorking = useAiStore((state) => state.busy);
+  const toolsWorking = useAiBusyStore((state) => state.calls > 0);
+  const imageWorking = useAiGhostStore((state) => state.ghosts.some((ghost) => ghost.purpose === 'image'));
 
   // AI bridge: desktop only — pins this chapter as the AI's canvas and
   // answers the backend's `canvas:call` tool invocations. The context makes
@@ -109,14 +118,15 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
   // the pages capability lets `add_page` extend the sheet stacks.
   useAiBridge(
     chapter.id,
+    topic.id,
     getEditor,
     () => ({
-      canvas_type: chapter.canvas_type,
+      canvas_type: topic.canvas_type,
       page:
-        isPageChapter && chapter.page_width && chapter.page_height
+        isFiniteTopic
           ? {
-              width: chapter.page_width,
-              height: chapter.page_height,
+              width: pageSize.width,
+              height: pageSize.height,
               gap: SHEET_GAP,
               count: activePages.length,
             }
@@ -126,9 +136,8 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
   );
 
   const pageView = usePageView({
-    chapter,
-    isPageChapter,
-    activeTopic,
+    topic: canvasTopic,
+    isFiniteTopic,
     activePageIndex,
     activePageCount: activePages.length,
     getEditor,
@@ -136,7 +145,7 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
     goToSheet,
     refit,
   });
-  const ui = useCanvasUi({ isPageChapter, applyFitMode });
+  const ui = useCanvasUi({ isFiniteTopic, applyFitMode });
   const iconsOpen = useIconFinderStore((s) => s.open);
 
   // mirror the settings card's open state for the dialog-registered tldraw
@@ -204,14 +213,14 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
     return () => window.removeEventListener('keydown', onKey, true);
   }, [getEditor, pageView.viewMode, settingsOpen]);
 
-  // page view mode: page chapters only. Same cross-platform modifier model
+  // page view mode: finite topics only. Same cross-platform modifier model
   // as the icon finder above (Ctrl or Cmd + Alt, AltGraph-safe). Capture
   // phase + stopPropagation so tldraw never sees it; typing contexts stay
   // untouched, and the combo also works while IN view mode (whose header is
   // hidden) to exit back — mirrors the Icon finder handler, including the
   // AltGr-safe `e.code` match.
   useEffect(() => {
-    if (!isPageChapter) return;
+    if (!isFiniteTopic) return;
     const onKey = (e: KeyboardEvent) => {
       const isV = e.code === 'KeyV' || e.key.toLowerCase() === 'v';
       if (!isV || !appCombo(e) || !e.altKey || e.shiftKey) return;
@@ -225,7 +234,7 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [isPageChapter, getEditor, pageView.viewMode, pageView.toggleViewMode, settingsOpen]);
+  }, [isFiniteTopic, getEditor, pageView.viewMode, pageView.toggleViewMode, settingsOpen]);
 
   // the AI chat panel keyboard command: ctrl/cmd+alt+A toggles the chat
   // overlay (desktop only). Same capture-phase + e.code pattern as the icon
@@ -274,14 +283,10 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
         <IconFinder open={iconsOpen} onClose={() => useIconFinderStore.getState().setOpen(false)} />
         {!pageView.viewMode && (
           <CanvasTopBar
-            chapterName={chapter.name}
-            pageMenuSlotRef={ui.pageMenuSlotRef}
+            topicName={topic.name}
             mainMenuSlotRef={ui.mainMenuSlotRef}
-            /* header strip (name / topic / ⋮) only on page chapters —
-               infinite canvases stay clean, keeping Back + Settings chips */
-            strip={isPageChapter}
             onOpenSettings={() => setSettingsOpen((o) => !o)}
-            onBack={() => navigate(`/notebooks/${notebook.id}`)}
+            onBack={() => navigate(`/notebooks/${notebook.id}?chapter=${chapter.id}`)}
             onOpenAi={isTauri() ? () => useAiStore.getState().toggle() : undefined}
           />
         )}
@@ -297,7 +302,7 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
             {/* chapter-type class lets CSS tune the canvas backdrop: infinite
                 canvases read the same dimmed tone the page-stack bands
                 produce around page sheets, so both look alike */}
-            <div className={`oort-editor absolute inset-0 ${isPageChapter ? 'oort-pages' : 'oort-infinite'}`}>
+            <div className={`oort-editor absolute inset-0 ${isFiniteTopic ? 'oort-pages' : 'oort-infinite'}`}>
               <ZoomSlotContext.Provider value={ui.zoomSlot}>
                 <ToolbarAutoHideContext.Provider value={autoHideToolbar}>
                   <Tldraw
@@ -309,19 +314,22 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
                     onMount={(editor) => {
                       handleMount(editor);
                       attachEditReveal(editor);
+                      const stopBookmarkPreviews = registerBookmarkAssets(editor);
+                      const stopBookmarkLinks = registerBookmarkLinks(editor);
                       // text pasted onto the canvas runs table detection first,
                       // then math detection, then tldraw's default text handler
                       registerTablePaste(editor, (content) => pasteTextWithMath(editor, content));
+                      return () => { stopBookmarkPreviews(); stopBookmarkLinks(); };
                     }}
                     components={ui.components}
                   >
-                    {isPageChapter &&
-                      chapter.page_width &&
-                      chapter.page_height &&
+                    {isFiniteTopic &&
+                        pageSize.width &&
+                        pageSize.height &&
                       activePages.length > 0 && (
                         <PageFrameStack
-                          width={chapter.page_width}
-                          height={chapter.page_height}
+                          width={pageSize.width}
+                          height={pageSize.height}
                           gap={SHEET_GAP}
                           count={activePages.length}
                         />
@@ -354,7 +362,7 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
           {/* page pager: a floating chip at the bottom-right corner — page
               nav lives beside the canvas content instead of the hover
               chrome, so paging is always one hop away */}
-          {!pageView.viewMode && isPageChapter && activePages.length > 0 && (
+          {!pageView.viewMode && isFiniteTopic && activePages.length > 0 && (
             <div className="pointer-events-auto absolute bottom-3 right-3 z-30 flex items-center gap-0.5 rounded-lg border border-line bg-raised px-1 py-0.5 shadow-[0_2px_10px_rgba(0,0,0,0.35)]">
               <button
                 title="Previous page"
@@ -388,7 +396,7 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
           <CanvasSettingsCard
             open={settingsOpen}
             onClose={() => setSettingsOpen(false)}
-            isPageChapter={isPageChapter}
+            isFiniteTopic={isFiniteTopic}
             pagePadding={pagePadding}
             contentInset={contentInset}
             onPaddingChange={handlePaddingChange}
@@ -398,6 +406,17 @@ export function CanvasShell({ notebook, chapter }: { notebook: Notebook; chapter
             onApplyPreset={(id) => void preset.applyPreset(id)}
             autoHideToolbar={autoHideToolbar}
             onAutoHideToolbarChange={handleAutoHideToolbarChange}
+            getEditor={getEditor}
+            pageSize={pageSize}
+            basePageSize={basePageSize}
+            resizingPage={resizingPage || aiWorking || toolsWorking || imageWorking}
+            onPageSizeChange={async (size) => {
+              if (useAiStore.getState().busy || useAiBusyStore.getState().calls > 0 || useAiGhostStore.getState().ghosts.some((ghost) => ghost.purpose === 'image')) {
+                throw new Error('Wait for AI work to finish before changing the page size.');
+              }
+              await resizePages(size);
+              toast.success('Page size updated');
+            }}
           />
 
         </div>

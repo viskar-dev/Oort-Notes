@@ -78,6 +78,9 @@ impl DesktopBridge {
 }
 
 impl Bridge for DesktopBridge {
+    fn is_cancelled(&self, origin: CallOrigin) -> bool {
+        origin == CallOrigin::Assistant && crate::ai_commands::turn_cancelled()
+    }
     fn call_frontend<'a>(
         &'a self,
         name: &'a str,

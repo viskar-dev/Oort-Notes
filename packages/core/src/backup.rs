@@ -28,7 +28,7 @@ use crate::repo;
 
 /// Bumped when the archive shape changes incompatibly. Restores of newer
 /// formats are rejected with a clear message instead of corrupting data.
-pub const ARCHIVE_FORMAT: u32 = 1;
+pub const ARCHIVE_FORMAT: u32 = 2;
 
 const SCHEDULER_TICK: Duration = Duration::from_secs(15 * 60);
 
@@ -142,6 +142,14 @@ pub struct TopicRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
+    #[serde(default)]
+    pub canvas_type: Option<String>,
+    #[serde(default)]
+    pub page_preset_id: Option<String>,
+    #[serde(default)]
+    pub page_width: Option<i64>,
+    #[serde(default)]
+    pub page_height: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +255,10 @@ type TopicTuple = (
     i64,
     i64,
     Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
 );
 type TopicPageTuple = (String, String, String, i64, i64, i64);
 type CanvasTuple = (String, String, i64, Option<String>, i64, i64, i64);
@@ -321,7 +333,7 @@ pub async fn export_data(pool: &SqlitePool) -> Result<ArchiveData, CoreError> {
 
     let topics = sqlx::query_as::<_, TopicTuple>(
         "SELECT id, chapter_id, name, position, is_pinned, last_opened_at,
-                created_at, updated_at, deleted_at
+                created_at, updated_at, deleted_at, canvas_type, page_preset_id, page_width, page_height
          FROM topics ORDER BY created_at",
     )
     .fetch_all(pool)
@@ -337,6 +349,10 @@ pub async fn export_data(pool: &SqlitePool) -> Result<ArchiveData, CoreError> {
         created_at: r.6,
         updated_at: r.7,
         deleted_at: r.8,
+        canvas_type: r.9,
+        page_preset_id: r.10,
+        page_width: r.11,
+        page_height: r.12,
     })
     .collect();
 
@@ -562,8 +578,9 @@ pub async fn restore_archive(pool: &SqlitePool, bytes: &[u8]) -> Result<RestoreR
     for r in &data.topics {
         sqlx::query(
             "INSERT INTO topics (id, chapter_id, name, position, is_pinned,
-                                 last_opened_at, created_at, updated_at, deleted_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                 last_opened_at, created_at, updated_at, deleted_at,
+                                 canvas_type, page_preset_id, page_width, page_height)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&r.id)
         .bind(&r.chapter_id)
@@ -574,6 +591,10 @@ pub async fn restore_archive(pool: &SqlitePool, bytes: &[u8]) -> Result<RestoreR
         .bind(r.created_at)
         .bind(r.updated_at)
         .bind(r.deleted_at)
+        .bind(&r.canvas_type)
+        .bind(r.page_preset_id.as_ref().filter(|id| known_presets.contains(*id)))
+        .bind(r.page_width)
+        .bind(r.page_height)
         .execute(&mut *tx)
         .await?;
     }

@@ -19,6 +19,12 @@ base64.workspace = true
 rand.workspace = true
 sha2.workspace = true
 url.workspace = true
+scraper.workspace = true
+encoding_rs.workspace = true
+image.workspace = true
+jsonwebtoken.workspace = true
+subtle.workspace = true
+aes-gcm.workspace = true
 # AI tool registry: JSON Schemas for every tool's arguments
 schemars.workspace = true
 # AI agent loop: OpenAI-compatible chat completions client

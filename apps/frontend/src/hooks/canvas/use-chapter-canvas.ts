@@ -9,29 +9,22 @@ import {
   type TLShape,
   type TLUnknownShape,
 } from 'tldraw';
-import { api, type Chapter, type Topic, type TopicPage } from '@/lib/ipc';
+import { api, type Topic, type TopicPage } from '@/lib/ipc';
 import { defaultConfig } from '@/lib/preset-config';
 import { useUiPresetStore } from '@/stores/ui-preset-store';
-import { toast } from 'sonner';
+import { reflowSheetGap, SHEET_GAP } from '@/features/canvas/sheet-layout';
+import { pageSizeBase, planPageResize, rebaseSheetRecord, sheetOwner, sheetOwnerMeta, type PageSize } from '@/features/canvas/page-size';
+export { SHEET_GAP } from '@/features/canvas/sheet-layout';
 
-// tldraw page ids are 'page:<uuid>'; in both chapter modes the uuid is the
-// topic's own id (a 'page' chapter topic is a PDF-style stack of sheet
-// regions inside ONE tldraw page, positioned by its topic_pages rows).
+// A topic owns a native tldraw page within its chapter snapshot.
 const PAGE_PREFIX = 'page:';
 const AUTOSAVE_DEBOUNCE_MS = 800;
 const PAGE_PADDING = 10;
 const SHEET_INSET = 24;
-/** World-space gap between stacked sheets of a multi-page topic. */
-export const SHEET_GAP = 40;
-
 export type FitMode = 'screen' | 'page';
 
 function topicIdToPageId(topicId: string): TLPageId {
   return (PAGE_PREFIX + topicId) as TLPageId;
-}
-
-function pageIdToTopicId(pageId: string): string {
-  return pageId.startsWith(PAGE_PREFIX) ? pageId.slice(PAGE_PREFIX.length) : pageId;
 }
 
 function toErrorMessage(err: unknown): string {
@@ -52,12 +45,11 @@ function applyDefaultFont(editor: Editor) {
  * params, read once on mount. The URL is never written back afterwards.
  */
 export interface CanvasDeeplink {
-  initialTopicId?: string | null;
   initialViewport?: string | null;
 }
 
 /**
- * Smooth wheel panning for the page chapters. tldraw applies every wheel
+ * Smooth wheel panning for the finite topics. tldraw applies every wheel
  * delta instantly (`immediate: true`), so a mouse wheel's ~100px ticks land
  * as visible jumps. Here the wheel is intercepted (capture phase, on the
  * container's parent so we run before tldraw's own listener) and the deltas
@@ -132,43 +124,47 @@ function setupSmoothWheelPanning(editor: Editor): { cleanup: () => void; cancel:
   };
 }
 
-function applyDeeplink(editor: Editor, deeplink?: CanvasDeeplink | null) {
-  if (!deeplink?.initialTopicId) return false;
-  if (!editor.getPage(topicIdToPageId(deeplink.initialTopicId))) return false;
-
-  editor.setCurrentPage(topicIdToPageId(deeplink.initialTopicId));
-  if (deeplink.initialViewport) {
-    const [x, y, z] = deeplink.initialViewport.split(',').map(Number);
-    if ([x, y, z].every(Number.isFinite)) {
-      editor.setCamera({ x, y, z }, { immediate: true });
-      return true;
-    }
-  }
-  return false;
+function restoreViewport(editor: Editor, viewport?: string | null) {
+  const values = viewport?.split(',').map(Number);
+  if (!values || values.length !== 3 || !values.every(Number.isFinite) || values[2] <= 0) return false;
+  const [x, y, z] = values;
+  editor.setCamera({ x, y, z }, { immediate: true });
+  return true;
 }
 
-/**
- * One tldraw editor per chapter; one native tldraw page per topic.
- * In 'page' chapters the topic's tldraw page holds a vertical stack of
- * fixed-size sheet regions (one per topic_pages row) that scrolls and zooms
- * like a PDF viewer. Owns the chapter snapshot persistence (autosave) and
- * the sync between the editor and the database.
- */
+// Wait for the previous editor’s last write before opening another topic
+// in the same chapter. Its snapshot contains all topic pages.
+const pendingSaves = new Map<string, Promise<void>>();
+const unsavedSnapshots = new Map<string, Record<string, unknown>>();
+
 export function useChapterCanvas(
-  chapter: Chapter,
+  topic: Topic,
+  topics: Topic[],
   pagePaddingRef?: { current: number },
   deeplink?: CanvasDeeplink,
   insetRef?: { current: number },
 ) {
-  const isPageChapter = chapter.canvas_type === 'page';
+  const isFiniteTopic = topic.canvas_type === 'page';
+  const chapterId = topic.chapter_id;
 
   // keep the latest deeplink handlers reachable from mount-time callbacks
   const deeplinkRef = useRef<CanvasDeeplink | undefined>(undefined);
   deeplinkRef.current = deeplink;
 
   const editorRef = useRef<Editor | null>(null);
-  const topicsRef = useRef<Topic[]>([]);
-  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const topicsRef = useRef(topics);
+  topicsRef.current = topics;
+  const editorReady = useRef(false);
+  const layoutBusyRef = useRef(false);
+  const [resizingPage, setResizingPage] = useState(false);
+  const initialSize = { width: topic.page_width ?? 800, height: topic.page_height ?? 1100 };
+  const sizeRef = useRef<PageSize>(initialSize);
+  const [pageSize, setPageSize] = useState<PageSize>(initialSize);
+  const [basePageSize, setBasePageSize] = useState<PageSize>(initialSize);
+  const getPageSize = useCallback(() => sizeRef.current, []);
+  const dirty = useRef(false);
+  const unlistenRef = useRef<(() => void) | null>(null);
+  const sweepCleanupRef = useRef<(() => void) | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const unregisterSideEffectsRef = useRef<(() => void)[]>([]);
 
@@ -185,7 +181,8 @@ export function useChapterCanvas(
   // wheel easing first — otherwise it keeps steering the camera toward the
   // stale scroll target and the fitted sheet ends up floating mid-viewport
   const smoothWheelCancelRef = useRef<(() => void) | null>(null);
-  // camera → pager sync teardown (page chapters): free wheel-scrolling must
+  const fitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // camera → pager sync teardown (finite topics): free wheel-scrolling must
   // keep the pager's active page following what's actually in view
   const cameraSyncTeardownRef = useRef<(() => void) | null>(null);
   // addSheet()/aiAddPage() extend the stack after mount, while the containment
@@ -203,14 +200,6 @@ export function useChapterCanvas(
   const [activePages, setActivePages] = useState<TopicPage[]>([]);
   const [activePageIndex, setActivePageIndex] = useState(0);
 
-  const [topics, setTopics] = useState<Topic[]>([]);
-  const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
-  // Sync mirror for sync readers (the AI's page capability reads topic state
-  // outside the render flow).
-  const activeTopicRef = useRef<string | null>(null);
-  useEffect(() => {
-    activeTopicRef.current = activeTopicId;
-  }, [activeTopicId]);
   const [fitMode, setFitMode] = useState<FitMode>('screen');
   const fitModeRef = useRef<FitMode>('screen');
   const [error, setError] = useState<string | null>(null);
@@ -228,128 +217,57 @@ export function useChapterCanvas(
     [insetRef],
   );
 
-  const saveCanvas = useCallback(
-    (editor: Editor) => {
-      const snapshot = getSnapshot(editor.store) as unknown as Record<string, unknown>;
-      api
-        .saveChapterCanvas(chapter.id, snapshot, null)
-        .catch((e) => console.error('canvas save failed', e));
-    },
-    [chapter.id],
-  );
+  const saveCanvas = useCallback((editor: Editor) => {
+    if (!dirty.current || !editorReady.current || layoutBusyRef.current) return;
+    const snapshot = getSnapshot(editor.store) as unknown as Record<string, unknown>;
+    dirty.current = false;
+    unsavedSnapshots.set(chapterId, snapshot);
+    const previous = pendingSaves.get(chapterId);
+    const write = (previous ?? Promise.resolve())
+      .then(() => api.saveChapterCanvas(chapterId, snapshot, null))
+      .then(() => {
+        if (unsavedSnapshots.get(chapterId) === snapshot) unsavedSnapshots.delete(chapterId);
+      })
+      .catch((error) => {
+        dirty.current = true;
+        console.error('canvas save failed', error);
+      })
+      .finally(() => {
+        if (pendingSaves.get(chapterId) === write) pendingSaves.delete(chapterId);
+      });
+    pendingSaves.set(chapterId, write);
+  }, [chapterId]);
 
-  /// Mirror tldraw pages into the topics table: pages created/renamed/reordered
-  /// or deleted inside the tldraw UI are persisted, and the sidebar list stays
-  /// identical to what the editor shows.
-  const reconcileTopics = useCallback(
-    async (editor: Editor) => {
-      const pages = editor.getPages();
-      const current = topicsRef.current;
-      const byId = new Map(current.map((t) => [t.id, t]));
-      const seen = new Set<string>();
-      const next: Topic[] = [];
-
-      for (let i = 0; i < pages.length; i++) {
-        const page = pages[i];
-        const id = pageIdToTopicId(page.id);
-        seen.add(id);
-        const existing = byId.get(id);
-        if (!existing) {
-          try {
-            next.push(await api.createTopic(chapter.id, page.name, id));
-          } catch {
-            // lost a race with another reconcile run; the row already exists
-            next.push({
-              id,
-              chapter_id: chapter.id,
-              name: page.name,
-              position: i,
-              is_pinned: false,
-              last_opened_at: null,
-              created_at: 0,
-              updated_at: 0,
-            });
-          }
-          continue;
-        }
-        if (existing.name !== page.name) {
-          api
-            .updateTopic(id, { name: page.name })
-            .catch((e) => console.error('topic rename failed', e));
-          next.push({ ...existing, name: page.name });
-          continue;
-        }
-        if (existing.position !== i) {
-          api
-            .updateTopic(id, { position: i })
-            .catch((e) => console.error('topic reorder failed', e));
-          next.push({ ...existing, position: i });
-          continue;
-        }
-        next.push(existing);
-      }
-
-      for (const t of current) {
-        if (!seen.has(t.id)) {
-          api.deleteTopic(t.id).catch((e) => {
-            console.error('topic delete failed', e);
-            toast.error('Topic delete failed', { description: `${t.name}: ${e instanceof Error ? e.message : String(e)}` });
-          });
-        }
-      }
-
-      const changed =
-        next.length !== current.length || next.some((t, i) => t !== current[i]);
-      if (changed) {
-        topicsRef.current = next;
-        setTopics(next);
-      }
-    },
-    [chapter.id],
-  );
-
-  const enqueueReconcile = useCallback(
-    (editor: Editor) => {
-      syncQueueRef.current = syncQueueRef.current
-        .then(() => reconcileTopics(editor))
-        .catch((e) => console.error('topic sync failed', e));
-    },
-    [reconcileTopics],
-  );
-
-  const scheduleSync = useCallback(
-    (editor: Editor) => {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => {
-        saveCanvas(editor);
-        enqueueReconcile(editor);
-      }, AUTOSAVE_DEBOUNCE_MS);
-    },
-    [saveCanvas, enqueueReconcile],
-  );
+  const scheduleSave = useCallback((editor: Editor) => {
+    dirty.current = true;
+    clearTimeout(saveTimerRef.current);
+    if (layoutBusyRef.current) return;
+    saveTimerRef.current = setTimeout(() => saveCanvas(editor), AUTOSAVE_DEBOUNCE_MS);
+  }, [saveCanvas]);
 
   const stackHeight = useCallback(
-    (count: number) => (count > 0 ? count * (chapter.page_height! + SHEET_GAP) - SHEET_GAP : chapter.page_height!),
-    [chapter.page_height],
+    (count: number) => (count > 0 ? count * (getPageSize().height + SHEET_GAP) - SHEET_GAP : getPageSize().height),
+    [getPageSize],
   );
 
   /// Region y offset of sheet index i inside the topic's stack (world units).
   const sheetY = useCallback(
-    (index: number) => index * ((chapter.page_height ?? 0) + SHEET_GAP),
-    [chapter.page_height],
+    (index: number) => index * (getPageSize().height + SHEET_GAP),
+    [getPageSize],
   );
 
   /// Page-mode camera constraints: the camera can never leave the stack.
   const applyStackConstraints = useCallback(
     (editor: Editor, sheetCount: number) => {
-      if (!chapter.page_width || !chapter.page_height) return;
+      const size = getPageSize();
         editor.setCameraOptions({
           constraints: {
-            bounds: { x: 0, y: 0, w: chapter.page_width, h: stackHeight(sheetCount) },
+            bounds: { x: 0, y: 0, w: size.width, h: stackHeight(sheetCount) },
             padding: { x: getPadding(), y: getPadding() },
             origin: { x: 0, y: 0 },
-            initialZoom: 'fit-min-100',
-            baseZoom: 'fit-min',
+            initialZoom: 'fit-x-100',
+            // Zoom limits must not shrink as sheets are added to the stack.
+            baseZoom: 'default',
             // x stays inside the page column. y uses 'outside' so the camera
             // can scroll the last sheet's *top* to the viewport top; with
             // 'contain' the stack bottom is welded to the viewport bottom, so
@@ -358,7 +276,7 @@ export function useChapterCanvas(
           },
         });
     },
-    [chapter.page_width, chapter.page_height, stackHeight, getPadding],
+    [getPageSize, stackHeight, getPadding],
   );
 
   /// Fit the sheet to the available viewport. 'screen': width matches the
@@ -366,12 +284,11 @@ export function useChapterCanvas(
   /// 'page': the whole current sheet fits, vertically centered.
   const applyFit = useCallback(
     (editor: Editor, mode: FitMode, index = 0) => {
-      const pw = chapter.page_width;
-      const ph = chapter.page_height;
-      if (!pw || !ph) return;
+      const { width: pw, height: ph } = getPageSize();
       // a fitted camera must stick: kill any in-flight wheel easing, or its
       // eased target keeps steering and the sheet floats mid-viewport
       smoothWheelCancelRef.current?.();
+      clearTimeout(fitTimerRef.current);
       const screen = editor.getViewportScreenBounds();
       const p = getPadding();
       const target =
@@ -389,20 +306,23 @@ export function useChapterCanvas(
       // the constraint system normalizes the camera once right after its
       // options change (to initialZoom); a second application sticks
       editor.setCamera(target, { immediate: true });
-      setTimeout(() => editor.setCamera(target, { immediate: true }), 80);
+      fitTimerRef.current = setTimeout(() => {
+        fitTimerRef.current = undefined;
+        if (editorRef.current === editor) editor.setCamera(target, { immediate: true });
+      }, 80);
     },
-    [chapter.page_width, chapter.page_height, sheetY, getPadding],
+    [getPageSize, sheetY, getPadding],
   );
 
   const applyFitMode = useCallback(
     (mode: FitMode) => {
       const editor = editorRef.current;
-      if (!editor || !isPageChapter) return;
+      if (!editor || !isFiniteTopic) return;
       fitModeRef.current = mode;
       setFitMode(mode);
       applyFit(editor, mode, activePageIndexRef.current);
     },
-    [applyFit, isPageChapter],
+    [applyFit, isFiniteTopic],
   );
 
   const toggleFitMode = useCallback(() => {
@@ -414,103 +334,69 @@ export function useChapterCanvas(
   /// sheet always centers itself in whatever area it has.
   const refit = useCallback(() => {
     const editor = editorRef.current;
-    if (!editor || !isPageChapter) return;
+    if (!editor || !isFiniteTopic) return;
     editor.run(() => {
       applyStackConstraints(editor, activePagesRef.current.length);
       applyFit(editor, fitModeRef.current, activePageIndexRef.current);
     }, { history: 'ignore' });
-  }, [applyStackConstraints, applyFit, isPageChapter]);
+  }, [applyStackConstraints, applyFit, isFiniteTopic]);
 
   const activePageIndexRef = useRef(0);
 
   const goToSheet = useCallback(
     (index: number) => {
       const editor = editorRef.current;
-      if (!editor || !isPageChapter) return;
+      if (!editor || !isFiniteTopic) return;
       const count = activePagesRef.current.length;
       const clamped = Math.min(Math.max(index, 0), Math.max(count - 1, 0));
       applyFit(editor, fitModeRef.current, clamped);
       activePageIndexRef.current = clamped;
       setActivePageIndex(clamped);
     },
-    [applyFit, isPageChapter],
+    [applyFit, isFiniteTopic],
   );
+
+  // Serialize UI and AI appends so each new sheet gets the next index.
+  const sheetQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const aiAddPage = useCallback((topicId: string) => {
+    const add = async () => {
+      if (layoutBusyRef.current) throw new Error('Wait for the page size to finish updating.');
+      const target = topicsRef.current.find((entry) => entry.id === topicId);
+      if (target?.canvas_type !== 'page') throw new Error('Choose a finite topic in this chapter.');
+      const active = topicId === topic.id;
+      const rows = active ? activePagesRef.current : await api.listTopicPages(topicId);
+      const created = await api.createTopicPage(topicId, String(rows.length + 1));
+      const editor = editorRef.current;
+      if (active && editor) {
+        activePagesRef.current = [...rows, created];
+        setActivePages(activePagesRef.current);
+        registerStackSideEffectsRef.current?.(editor);
+        editor.run(() => {
+          applyStackConstraints(editor, rows.length + 1);
+          goToSheet(rows.length);
+        }, { history: 'ignore' });
+      }
+      return { id: created.id, name: created.name, index: rows.length };
+    };
+    const result = sheetQueue.current.then(add);
+    sheetQueue.current = result.catch(() => undefined);
+    return result;
+  }, [topic.id, applyStackConstraints, goToSheet]);
 
   const addSheet = useCallback(() => {
-    const topicId = activeTopicId;
-    if (!topicId || !isPageChapter) return;
-    void (async () => {
-      try {
-        const created = await api.createTopicPage(
-          topicId,
-          String(activePagesRef.current.length + 1),
-        );
-        activePagesRef.current = [...activePagesRef.current, created];
-        setActivePages(activePagesRef.current);
-        const editor = editorRef.current;
-        if (editor) {
-          const count = activePagesRef.current.length;
-          // refresh the side-effect closures first; they read the stack from
-          // activePagesRef at call time, so they immediately see the new sheet
-          registerStackSideEffectsRef.current?.(editor);
-          // setCameraOptions() re-applies the constraints to the *old* camera
-          // synchronously. Fit the fresh sheet in the same transaction so the
-          // intermediate camera position is never painted (the add-page jump).
-          editor.run(() => {
-            applyStackConstraints(editor, count);
-            goToSheet(count - 1);
-          }, { history: 'ignore' });
-        }
-      } catch (e) {
-        setError(toErrorMessage(e));
-      }
-    })();
-  }, [activeTopicId, isPageChapter, applyStackConstraints, goToSheet]);
+    if (!editorReady.current || !isFiniteTopic) return;
+    void aiAddPage(topic.id).catch((error) => setError(toErrorMessage(error)));
+  }, [aiAddPage, isFiniteTopic, topic.id]);
 
-  /// AI capability: extend a topic's sheet stack. The active topic walks the
-  /// same state/constraint/camera path as `addSheet`; a non-active topic just
-  /// gains a persisted row (it lays out when the user opens that topic).
-  const aiAddPage = useCallback(
-    async (topicId: string): Promise<{ id: string; name: string; index: number }> => {
-      if (!isPageChapter) throw new Error('not a page chapter');
-      if (topicId === activeTopicId) {
-        const created = await api.createTopicPage(topicId, String(activePagesRef.current.length + 1));
-        activePagesRef.current = [...activePagesRef.current, created];
-        setActivePages(activePagesRef.current);
-        const editor = editorRef.current;
-        if (editor) {
-          const count = activePagesRef.current.length;
-          registerStackSideEffectsRef.current?.(editor);
-          editor.run(() => {
-            applyStackConstraints(editor, count);
-            goToSheet(count - 1);
-          }, { history: 'ignore' });
-        }
-        return { id: created.id, name: created.name, index: activePagesRef.current.length - 1 };
-      }
-      const rows = await api.listTopicPages(topicId).catch(() => []);
-      const created = await api.createTopicPage(topicId, String(rows.length + 1));
-      return { id: created.id, name: created.name, index: rows.length };
-    },
-    [isPageChapter, activeTopicId, applyStackConstraints, goToSheet],
-  );
-
-  /// The AI's view of the page stacks (sync; called per tool call). The
-  /// active topic carries its sheet count so decision requests can be
-  /// informed.
-  const aiPages = useCallback(
-    () => ({
-      active_topic_id: activeTopicRef.current,
-      topics: topicsRef.current.map((t) => ({
-        id: t.id,
-        name: t.name,
-        page_count:
-          t.id === activeTopicRef.current ? activePagesRef.current.length : undefined,
-      })),
-      addPage: aiAddPage,
-    }),
-    [aiAddPage],
-  );
+  const aiPages = useCallback(() => ({
+    active_topic_id: topic.id,
+    topics: topicsRef.current.filter((entry) => entry.canvas_type === 'page').map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      page_count: entry.id === topic.id ? activePagesRef.current.length : undefined,
+    })),
+    addPage: aiAddPage,
+  }), [aiAddPage, topic.id]);
 
   /// Page-mode sheet containment: shapes live inside the sheet regions of
   /// the stack — never in the gap between two sheets. The sheet count and
@@ -521,8 +407,7 @@ export function useChapterCanvas(
   const registerStackSideEffects = useCallback(
     (editor: Editor) => {
       unregisterSideEffectsRef.current.forEach((fn) => fn());
-      const pw = chapter.page_width!;
-      const ph = chapter.page_height!;
+      const { width: pw, height: ph } = getPageSize();
       const maxW = () => pw - getInset() * 2;
 
       // current stack geometry, read live for the same reason as above
@@ -621,21 +506,29 @@ export function useChapterCanvas(
       unregisterSideEffectsRef.current = [
         editor.sideEffects.registerBeforeChangeHandler('camera', cameraMargin),
         editor.sideEffects.registerBeforeCreateHandler('shape', (shape) => {
-          const bounds = boundsOf(shape);
-          const { x, y } = clampIntoSheets(shape.x, shape.y, bounds.w, bounds.h);
-          return { ...shape, x, y };
+          if (shape.parentId !== editor.getCurrentPageId()) return shape;
+          const rebased = rebaseSheetRecord(shape, ph, sheetCountNow());
+          const bounds = boundsOf(rebased);
+          const { x, y } = clampIntoSheets(rebased.x, rebased.y, bounds.w, bounds.h);
+          const next = { ...rebased, x, y };
+          return { ...next, meta: { ...next.meta, ...sheetOwnerMeta(sheetOwner({ ...next, meta: {} }, ph, sheetCountNow()), ph) } };
         }),
         editor.sideEffects.registerBeforeChangeHandler('shape', (_prev, next) => {
-          const bounds = boundsOf(next);
-          const { x, y } = clampIntoSheets(next.x, next.y, bounds.w, bounds.h);
-          if (x === next.x && y === next.y) return next;
-          return { ...next, x, y };
+          if (next.parentId !== editor.getCurrentPageId()) return next;
+          const rebased = rebaseSheetRecord(next, ph, sheetCountNow());
+          const bounds = boundsOf(rebased);
+          const { x, y } = clampIntoSheets(rebased.x, rebased.y, bounds.w, bounds.h);
+          const placed = { ...rebased, x, y };
+          const sheet = sheetOwner({ ...placed, meta: {} }, ph, sheetCountNow());
+          const owner = placed.meta.oortSheetLayout;
+          if (rebased === next && x === next.x && y === next.y && owner && typeof owner === 'object' && !Array.isArray(owner) && owner.sheet === sheet && owner.height === ph) return next;
+          return { ...placed, meta: { ...placed.meta, ...sheetOwnerMeta(sheet, ph) } };
         }),
         // text shapes self-measure AFTER creation (the empty paragraph starts
         // with h=1 and grows once tiptap mounts) — that growth must not push
         // them off their sheet, so re-clamp here too
         editor.sideEffects.registerAfterChangeHandler('shape', (_prev, next) => {
-          if (next.type !== 'text') return;
+          if (next.type !== 'text' || next.parentId !== editor.getCurrentPageId()) return;
           const bounds = boundsOf(next);
           const inset = getInset();
           const { x, y } = clampIntoSheets(next.x, next.y, bounds.w, bounds.h);
@@ -657,39 +550,89 @@ export function useChapterCanvas(
         }),
       ];
     },
-    [chapter.page_width, chapter.page_height, getPadding, getInset],
+    [getPageSize, getPadding, getInset],
   );
 
   // exposed to addSheet()/aiAddPage() above, which extend the stack after
   // mount and must re-register the clamp for the new sheet count
   registerStackSideEffectsRef.current = registerStackSideEffects;
 
-  /// Load a topic's sheets into the stack view (page chapters).
-  const openTopicStack = useCallback(
-    async (editor: Editor, topic: Topic) => {
-      // A page chapter has one tldraw page per topic: switching the visible
-      // sheet stack must also switch the editor's current page, otherwise the
-      // canvas keeps rendering (and the store listener keeps reporting) the
-      // previous topic. Deep links enter through here too.
-      const topicPageId = topicIdToPageId(topic.id);
-      if (editor.getPage(topicPageId)) editor.setCurrentPage(topicPageId);
-      let rows = await api.listTopicPages(topic.id);
-      if (rows.length === 0) {
-        rows = [await api.createTopicPage(topic.id, '1')];
-      }
-      rows = rows.map((r, i) => ({ ...r, position: r.position || i }));
-      activePagesRef.current = rows;
-      setActivePages(rows);
-      activePageIndexRef.current = 0;
-      setActivePageIndex(0);
-      registerStackSideEffects(editor);
+  const resizePages = useCallback(async (next: PageSize) => {
+    const editor = editorRef.current;
+    if (!editor || !editorReady.current || !isFiniteTopic) throw new Error('The finite canvas is not ready yet.');
+    if (layoutBusyRef.current || editor.getIsReadonly()) throw new Error('Wait until the canvas is editable before resizing.');
+    const previous = { ...getPageSize() };
+    if (next.width === previous.width && next.height === previous.height) return;
+    editor.complete();
+    const pageId = topicIdToPageId(topic.id);
+    const plan = planPageResize(editor, pageId, previous, next, activePagesRef.current.length, getInset());
+    const before = getSnapshot(editor.store);
+    const camera = { ...editor.getCamera() };
+    const wasDirty = dirty.current;
+    const previousWrite = pendingSaves.get(chapterId);
+    layoutBusyRef.current = true;
+    setResizingPage(true);
+    clearTimeout(saveTimerRef.current);
+    clearTimeout(fitTimerRef.current);
+    smoothWheelCancelRef.current?.();
+    editor.updateInstanceState({ isReadonly: true });
+    unsavedSnapshots.set(chapterId, before as unknown as Record<string, unknown>);
+
+    const operation = (async () => {
+      await previousWrite;
+      if (editorRef.current !== editor || editor.isDisposed) throw new Error('The canvas was closed before resizing.');
+      unregisterSideEffectsRef.current.forEach((stop) => stop());
+      unregisterSideEffectsRef.current = [];
+      let snapshot = before;
+      // Temporarily enable programmatic updates inside one synchronous batch;
+      // users and incoming mutating tools stay blocked across the async save.
       editor.run(() => {
-        applyStackConstraints(editor, rows.length);
-        applyFit(editor, fitModeRef.current, 0);
-      }, { history: 'ignore' });
-    },
-    [applyStackConstraints, registerStackSideEffects, applyFit],
-  );
+        editor.updateInstanceState({ isReadonly: false });
+        editor.updateShapes(plan.updates);
+        editor.updatePage({ id: pageId, meta: plan.meta });
+        snapshot = getSnapshot(editor.store);
+        editor.updateInstanceState({ isReadonly: true });
+      }, { history: 'ignore', ignoreShapeLock: true });
+      const updated = await api.resizeTopicPages(topic.id, {
+        width: next.width, height: next.height, expected_width: previous.width, expected_height: previous.height,
+        snapshot: snapshot as unknown as Record<string, unknown>,
+      });
+      unsavedSnapshots.delete(chapterId);
+      return updated;
+    })();
+    const tracked = operation.then(() => undefined, () => undefined);
+    pendingSaves.set(chapterId, tracked);
+    let succeeded = false;
+    try {
+      const updated = await operation;
+      succeeded = true;
+      if (editorRef.current !== editor || editor.isDisposed) return;
+      sizeRef.current = { width: updated.page_width!, height: updated.page_height! };
+      setPageSize(sizeRef.current);
+      setBasePageSize(pageSizeBase(editor, pageId, previous));
+      registerStackSideEffects(editor);
+      applyStackConstraints(editor, activePagesRef.current.length);
+      // Keep the same view scale and the same sheet-local viewport position.
+      editor.setCamera({ ...camera, y: camera.y - activePageIndexRef.current * (next.height - previous.height) }, { immediate: true });
+    } catch (error) {
+      if (editorRef.current === editor && !editor.isDisposed) {
+        loadSnapshot(editor.store, before);
+        registerStackSideEffects(editor);
+        applyStackConstraints(editor, activePagesRef.current.length);
+        editor.setCamera(camera, { immediate: true });
+      }
+      throw error;
+    } finally {
+      if (pendingSaves.get(chapterId) === tracked) pendingSaves.delete(chapterId);
+      if (editorRef.current === editor && !editor.isDisposed) {
+        editor.updateInstanceState({ isReadonly: false });
+        layoutBusyRef.current = false;
+        setResizingPage(false);
+        dirty.current = succeeded ? false : wasDirty;
+        if (succeeded || wasDirty) scheduleSave(editor);
+      }
+    }
+  }, [chapterId, topic.id, isFiniteTopic, getPageSize, getInset, registerStackSideEffects, applyStackConstraints, scheduleSave]);
 
   const handleMount = useCallback(
     async (editor: Editor) => {
@@ -701,97 +644,59 @@ export function useChapterCanvas(
       editor.user.updateUserPreferences({ colorScheme: 'dark' });
 
       try {
-        const dbTopics = await api.listTopics(chapter.id);
-        const canvas = await api.loadChapterCanvas(chapter.id);
+        await pendingSaves.get(chapterId);
+        const [canvas, sheets] = await Promise.all([
+          api.loadChapterCanvas(chapterId),
+          isFiniteTopic ? api.listTopicPages(topic.id) : Promise.resolve([]),
+        ]);
+        if (editorRef.current !== editor) return;
 
-        const hasSnapshot = canvas.snapshot && Object.keys(canvas.snapshot).length > 0;
+        const pendingSnapshot = unsavedSnapshots.get(chapterId);
+        let sheetLayoutChanged = false;
+        const snapshot = pendingSnapshot ?? canvas.snapshot;
+        const hasSnapshot = snapshot && Object.keys(snapshot).length > 0;
         if (hasSnapshot) {
-          await loadSnapshot(
-            editor.store,
-            canvas.snapshot as unknown as Parameters<typeof loadSnapshot>[1],
-          );
+          loadSnapshot(editor.store, snapshot as unknown as Parameters<typeof loadSnapshot>[1]);
         }
         applyDefaultFont(editor);
 
-        topicsRef.current = dbTopics;
-        setTopics(dbTopics);
+          const pageId = topicIdToPageId(topic.id);
+        editor.run(() => {
+          const initialPage = editor.getCurrentPageId();
+          const existing = editor.getPage(pageId);
+          if (!existing) editor.createPage({ id: pageId, name: topic.name });
+          else if (existing.name !== topic.name) editor.updatePage({ id: pageId, name: topic.name });
+          editor.setCurrentPage(pageId);
+          if (!hasSnapshot && initialPage !== pageId) editor.deletePage(initialPage);
+        }, { history: 'ignore' });
 
-        // a brand-new chapter starts on tldraw's default "Page 1"; align the
-        // name with our topic naming before it gets persisted
-        if (!hasSnapshot && dbTopics.length === 0 && editor.getPages().length === 1) {
-          const only = editor.getPages()[0];
-          if (only.name === 'Page 1') {
-            editor.updatePage({ id: only.id, name: 'Topic 1' });
-          }
+        if (isFiniteTopic) {
+          const rows = sheets.length ? sheets : [await api.createTopicPage(topic.id, '1', topic.id + '-first-sheet')];
+          if (editorRef.current !== editor) return;
+          activePagesRef.current = rows;
+          setActivePages(rows);
+          sheetLayoutChanged = reflowSheetGap(editor, pageId, getPageSize().height, rows.length);
+          setBasePageSize(pageSizeBase(editor, pageId, getPageSize()));
+          registerStackSideEffects(editor);
+          editor.run(() => {
+            applyStackConstraints(editor, rows.length);
+            applyFit(editor, fitModeRef.current, 0);
+          }, { history: 'ignore' });
+        } else if (!restoreViewport(editor, deeplinkRef.current?.initialViewport)) {
+          editor.zoomToFit({ immediate: true } as never);
         }
-
-        // DB -> editor: every stored topic gets its page back (stable page id)
-        for (const t of dbTopics) {
-          if (!editor.getPage(topicIdToPageId(t.id))) {
-            editor.createPage({ id: topicIdToPageId(t.id), name: t.name });
-          }
-        }
-
-        // The topic rows are the source of truth for which pages exist. A
-        // page can still be present in the saved snapshot after its topic was
-        // deleted from the chapters list (that delete has no editor instance
-        // to update); leaving it here would make reconcileTopics recreate the
-        // topic from the stale page. Delete those pages through tldraw itself
-        // — deletePage also removes the page's shapes and page state. With
-        // zero stored topics we keep the editor's default page so a brand-new
-        // or empty chapter still has a canvas to adopt as Topic 1.
-        if (dbTopics.length > 0) {
-          const topicPageIds = new Set(dbTopics.map((t) => topicIdToPageId(t.id)));
-          let removedStalePage = false;
-          for (const page of editor.getPages()) {
-            if (topicPageIds.has(page.id)) continue;
-            try {
-              editor.deletePage(page.id);
-              removedStalePage = true;
-            } catch {
-              // tldraw refuses to delete the last remaining page
-            }
-          }
-          // persist the cleanup so the stale page cannot come back through a
-          // later snapshot load; saveCanvas swallows/logs its own errors
-          if (removedStalePage) void saveCanvas(editor);
-        }
-
-        await reconcileTopics(editor);
-
-        if (isPageChapter) {
-          // open the entry topic's stack (deep link) or the first topic's
-          const target =
-            topicsRef.current.find(
-              (t) => t.id === deeplinkRef.current?.initialTopicId,
-            ) ?? topicsRef.current[0] ?? null;
-          if (target) {
-            await openTopicStack(editor, target);
-            setActiveTopicId(target.id);
-          }
-        } else {
-          const restored = applyDeeplink(editor, deeplinkRef.current);
-          if (!restored) {
-            // center the content
-            editor.zoomToFit({ immediate: true } as never);
-          }
-        }
-
-        setActiveTopicId(pageIdToTopicId(editor.getCurrentPageId()));
+        editorReady.current = true;
+        if (pendingSnapshot || sheetLayoutChanged) scheduleSave(editor);
       } catch (e) {
-        setError(toErrorMessage(e));
-        console.error('chapter canvas load failed', e);
+        if (editorRef.current === editor) setError(toErrorMessage(e));
+        console.error('topic canvas load failed', e);
+        return;
       }
 
-      // any store change (drawing, camera, page ops) schedules the autosave,
-      // the topic sync and the deep-link hash update
-      editor.store.listen(() => {
-        setActiveTopicId(pageIdToTopicId(editor.getCurrentPageId()));
-        scheduleSync(editor);
-      });
+      unlistenRef.current = editor.store.listen(() => scheduleSave(editor));
 
       // pages: PDF-like smooth wheel scrolling (eased camera, no jumps)
-      if (isPageChapter) {
+      if (isFiniteTopic) {
         smoothWheelCleanupRef.current?.();
         smoothWheelCancelRef.current?.();
         const wheel = setupSmoothWheelPanning(editor);
@@ -807,19 +712,20 @@ export function useChapterCanvas(
           if (count === 0) return;
           const vp = editor.getViewportScreenBounds();
           const centerY = editor.screenToPage({ x: vp.x + vp.w / 2, y: vp.y + vp.h / 2 }).y;
-          const stepY = (chapter.page_height ?? 0) + SHEET_GAP;
+          const stepY = getPageSize().height + SHEET_GAP;
           const idx = Math.min(Math.max(Math.round(centerY / stepY), 0), count - 1);
           if (idx !== activePageIndexRef.current) {
             activePageIndexRef.current = idx;
             setActivePageIndex(idx);
           }
         };
-        cameraSyncTeardownRef.current = editor.store.listen((changes) => {
+        const unsubscribe = editor.store.listen((changes) => {
           if (!Object.keys(changes.changes.updated ?? {}).some((k) => k.startsWith('camera:')))
             return;
           clearTimeout(syncTimer);
           syncTimer = setTimeout(syncFromCamera, 120);
         }, { scope: 'session' });
+        cameraSyncTeardownRef.current = () => { clearTimeout(syncTimer); unsubscribe(); };
       }
 
       // text shapes compute their geometry live (measured from the rich
@@ -827,11 +733,13 @@ export function useChapterCanvas(
       // before/after-change side effects: after fonts load (or any edit),
       // sweep the page's text shapes back into their sheet. The shape being
       // edited is skipped — clamping mid-typing would jump the text.
-      if (isPageChapter) {
+      if (isFiniteTopic) {
         const sweep = () => {
+          if (layoutBusyRef.current) return;
+          if (editorRef.current !== editor) return;
           const editingId = editor.getEditingShapeId();
           for (const shape of editor.getCurrentPageShapes()) {
-            if (shape.type !== 'text' || shape.id === editingId) continue;
+            if (shape.type !== 'text' || shape.id === editingId || shape.parentId !== editor.getCurrentPageId()) continue;
             let bounds: { w: number; h: number };
             try {
               bounds = editor.getShapeGeometry(shape).bounds;
@@ -850,15 +758,19 @@ export function useChapterCanvas(
           sweepTimer = setTimeout(sweep, 250);
         };
         document.fonts?.ready.then(() => sweep()).catch(() => {});
-        editor.store.listen(scheduleSweep);
+        const unsubscribe = editor.store.listen(scheduleSweep);
+        sweepCleanupRef.current = () => { clearTimeout(sweepTimer); unsubscribe(); };
       }
     },
-    [chapter, isPageChapter, reconcileTopics, openTopicStack, scheduleSync, saveCanvas],
+    [chapterId, topic.id, topic.name, getPageSize, isFiniteTopic, scheduleSave, registerStackSideEffects, applyStackConstraints, applyFit],
   );
   // flush a pending debounced save when leaving the chapter
   useEffect(
     () => () => {
       clearTimeout(saveTimerRef.current);
+      clearTimeout(fitTimerRef.current);
+      unlistenRef.current?.();
+      sweepCleanupRef.current?.();
       unregisterSideEffectsRef.current.forEach((fn) => fn());
       unregisterSideEffectsRef.current = [];
       smoothWheelCleanupRef.current?.();
@@ -869,106 +781,34 @@ export function useChapterCanvas(
       cameraSyncTeardownRef.current = null;
       const editor = editorRef.current;
       if (editor) saveCanvas(editor);
+      editorRef.current = null;
+      editorReady.current = false;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
-
-  const createTopic = useCallback(() => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    // the store listener picks this up and persists the topic row; page
-    // chapters open the new topic's stack right away
-    editor.createPage({ name: `Topic ${editor.getPages().length + 1}` });
-    if (isPageChapter) {
-      const created = topicsRef.current[topicsRef.current.length - 1];
-      const newPage = editor.getPages().find((p) => p.name === `Topic ${editor.getPages().length}`);
-      const topic = newPage
-        ? topicsRef.current.find((t) => topicIdToPageId(t.id) === newPage.id) ?? created
-        : created;
-      if (topic) {
-        void openTopicStack(editor, topic).then(() => setActiveTopicId(topic.id));
-      }
-    }
-  }, [isPageChapter, openTopicStack]);
-
-  const selectTopic = useCallback(
-    (topic: Topic) => {
-      const editor = editorRef.current;
-      if (!editor) return;
-      editor.setCurrentPage(topicIdToPageId(topic.id));
-      setActiveTopicId(topic.id);
-      if (isPageChapter) {
-        void openTopicStack(editor, topic);
-      }
-    },
-    [isPageChapter, openTopicStack],
-  );
-
-  // All three go through the editor's page ops: the store listener persists
-  // the changes into the database, so both sides stay in sync.
-  const renameTopic = useCallback((topic: Topic, name: string) => {
-    const trimmed = name.trim();
-    const editor = editorRef.current;
-    if (!editor || !trimmed) return;
-    api
-      .updateTopic(topic.id, { name: trimmed })
-      .then((updated) => {
-        topicsRef.current = topicsRef.current.map((t) => (t.id === topic.id ? updated : t));
-        setTopics(topicsRef.current);
-      })
-      .catch((e) => setError(toErrorMessage(e)));
-    // the tldraw page name mirrors the topic name in both modes
-    editor.updatePage({ id: topicIdToPageId(topic.id), name: trimmed });
-  }, []);
-
-  const duplicateTopic = useCallback((topic: Topic) => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    editor.duplicatePage(topicIdToPageId(topic.id));
-  }, []);
-
-  const deleteTopic = useCallback(
-    (topic: Topic) => {
-      const editor = editorRef.current;
-      // tldraw refuses to delete the last remaining page
-      if (!editor || editor.getPages().length <= 1) return;
-      api
-        .deleteTopic(topic.id)
-        .then(() => toast.success('Topic deleted', { description: topic.name }))
-        .catch((e) => {
-          console.error('topic delete failed', e);
-          toast.error('Topic delete failed', { description: e instanceof Error ? e.message : String(e) });
-        });
-      editor.deletePage(topicIdToPageId(topic.id));
-    },
     [],
   );
 
   // stable identity: consumers use it as an effect dependency; a new function
   // per render would re-run those effects (and in view mode that meant a
   // readonly/camera toggle loop)
-  const getEditor = useCallback(() => editorRef.current, []);
+  const getEditor = useCallback(() => editorReady.current ? editorRef.current : null, []);
 
   return {
-    topics,
-    activeTopicId,
     activePages,
     activePageIndex,
     fitMode,
     error,
     handleMount,
-    createTopic,
-    selectTopic,
     toggleFitMode,
     applyFitMode,
+    resizePages,
+    resizingPage,
+    pageSize,
+    basePageSize,
     refit,
     goToSheet,
     addSheet,
     aiPages,
-    renameTopic,
-    duplicateTopic,
-    deleteTopic,
     getEditor,
   };
 }

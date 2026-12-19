@@ -1,6 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useAiGhostStore } from './ghost-store';
 
+it('turn cleanup preserves pending image-generation placeholders', () => {
+  const store = useAiGhostStore.getState();
+  store.clear();
+  store.push([{ x: 0, y: 0, w: 100, h: 100 }]);
+  store.push([{ x: 200, y: 0, w: 100, h: 100, label: 'Generating image…', purpose: 'image' }]);
+  store.clearTransient();
+  expect(useAiGhostStore.getState().ghosts).toHaveLength(1);
+  expect(useAiGhostStore.getState().ghosts[0].label).toBe('Generating image…');
+  store.clear();
+});
+
 /** The glow bookkeeping is state machine logic the shimmer rides on: a
  *  wrong remove must never kill another executor's ghost (it used to match
  *  by id prefix; now batches are exact), and clear must reset to nothing. */

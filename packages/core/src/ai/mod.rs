@@ -7,10 +7,14 @@
 //! desktop crate; the web shell does not expose AI at all.
 
 pub mod bridge;
+pub mod chatgpt;
 pub mod config;
 pub mod dispatch;
+pub mod images;
 pub mod llm;
 pub mod params;
+pub mod provider;
+pub mod prompts;
 pub mod tools;
 
 pub use config::{AiConfig, McpConfig};

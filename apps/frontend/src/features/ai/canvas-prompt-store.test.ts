@@ -82,4 +82,15 @@ describe('canvas prompt capture', () => {
     expect(s.page).toBeNull();
     expect(s.selection).toEqual([]);
   });
+
+  it('does not relocate an open request when another right-click is captured', () => {
+    const store = useAiCanvasPromptStore.getState();
+    store.capture(fakeEditor({ selection: ['shape:A' as TLShapeId] }), 100, 200);
+    store.openPrompt();
+    store.capture(fakeEditor({ selection: ['shape:B' as TLShapeId] }), 900, 600);
+    expect(useAiCanvasPromptStore.getState()).toMatchObject({
+      at: { x: 100, y: 200 }, page: { x: 50, y: 100 }, selection: ['shape:A'],
+    });
+    expect(store.openPrompt()).toBe(false);
+  });
 });
